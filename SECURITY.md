@@ -20,8 +20,11 @@ automation is built on the assumption that such text may be hostile:
 
 - The job that reads new issues can only label and comment on that one issue, through a script that
   refuses links, mentions and anything shaped like a credential.
-- The job in which Claude writes a fix and runs the tests can only read the repository. A separate job
-  that runs no code and no AI turns its work into a pull request.
+- The job in which Claude writes a fix and runs the tests can only read the repository, but it does hold
+  the credential Claude runs on. The programs Claude starts there get an environment without that
+  credential and are kept from seeing the machine's other processes. The job gives up its administrator
+  rights first, and Claude does not start there if that separation is missing. A separate job that runs
+  no code and no AI turns its work into a pull request.
 - `main` changes only through pull requests whose tests pass.
 - A pull request merges by itself only under fixed rules: Claude's fix for an accepted issue, touching
   only code, tests and the README, small, with a test, and approved by a second Claude that did not write
