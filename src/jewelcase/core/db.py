@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .device import RemoteFile
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS lib_file (
@@ -119,6 +119,8 @@ class Store:
                 columns = [r[1] for r in self._db.execute("PRAGMA table_info(dev_hash)")]
                 if "mtime" not in columns:      # a database from version 1: old hashes get rechecked
                     self._db.execute("ALTER TABLE dev_hash ADD COLUMN mtime INTEGER")
+            if version < 4:                     # CD-type CHDs were taken for "no ID" before they could be read
+                self._db.execute("DELETE FROM lib_game_id WHERE game_id='' AND lower(name) LIKE '%.chd'")
             if version != SCHEMA_VERSION:
                 self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

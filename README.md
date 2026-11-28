@@ -309,9 +309,9 @@ Games can be downloaded again; progress cannot. Jewelcase keeps copies of every 
   saves become readable once its memory stick is moved to `/sdcard/PSP` in PPSSPP's settings.
 - **Saves named by a game's ID** (PlayStation 2 save states, PSP save folders, GameCube `.gci` files)
   are linked to their game. Jewelcase reads each game's ID from its own file in the library (a few KB of an
-  `.iso` or DVD-type `.chd`; `.rvz` needs `dolphin-tool`), only when the Saves page or a game's menu asks,
-  and once per file. A linked save shows the game's title beside it, and the game's menu offers
-  **Restore Save…**. CD-type CHDs cannot be read this way; a save whose ID matches no game stays as it was.
+  `.iso` or `.chd`; a `.chd` needs `chdman`, an `.rvz` `dolphin-tool`), only when the Saves page or a
+  game's menu asks, and once per file. A linked save shows the game's title beside it, and the game's menu
+  offers **Restore Save…**. A save whose ID matches no game stays as it was.
 
 More places can be added in `~/.config/jewelcase/saves.toml`, in the shape of
 [`src/jewelcase/data/saves.toml`](src/jewelcase/data/saves.toml).
@@ -434,5 +434,5 @@ Jewelcase is free software under the [GNU General Public License](LICENSE), vers
 
 1. More emulators in the catalogue.
 2. Publishing the Flatpak to a store.
-3. Reading game IDs from CD-type CHDs; converting a multi-disc game the library has as loose discs.
+3. Converting a multi-disc game the library has as loose discs.
 4. Polish for syncing over Wi-Fi only.
