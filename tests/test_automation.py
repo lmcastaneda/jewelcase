@@ -945,17 +945,53 @@ def test_nothing_is_reported_for_something_that_is_not_a_commit(tmp_path):
     assert report(tmp_path, "success", sha="main; echo") == ""
 
 
-def test_only_these_jobs_may_write_to_the_repository_and_none_of_them_runs_a_strangers_text_through_claude():
-    writers = {f"{file}:{name}" for file, name, job, _ in all_jobs() if job["permissions"].get("contents") == "write"}
-    assert writers == {"fix.yml:open", "gate.yml:merge", "release.yml:publish", "release.yml:propose",
-                       "claude.yml:claude"}
+def test_only_these_jobs_may_write_to_the_repository_and_only_the_one_the_owner_starts_runs_claude():
+    writers = {f"{file}:{name}": job for file, name, job, _ in all_jobs()
+               if job["permissions"].get("contents") == "write"}
+    assert set(writers) == {"fix.yml:open", "gate.yml:merge", "release.yml:publish", "release.yml:propose",
+                            "claude.yml:claude"}
+    assert {key for key, job in writers.items() if claude_steps(job)} == {"claude.yml:claude"}
 
 
-def test_the_maintainers_claude_answers_only_people_who_belong_to_the_repository():
+def test_the_maintainers_claude_starts_only_from_the_owners_comment():
     job = workflow("claude.yml")["jobs"]["claude"]
     assert set(workflow("claude.yml")["on"]) == {"issue_comment"}
-    for who in ("OWNER", "MEMBER", "COLLABORATOR"):
-        assert who in job["if"]
+    assert job["if"] == ("contains(github.event.comment.body, '@claude') && "
+                         "github.event.comment.author_association == 'OWNER'")
+
+
+def test_the_maintainers_claude_reads_only_the_owners_comments_in_the_thread():
+    """The issue's own text still reaches it; the comments of everyone else do not."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert step["with"]["include_comments_by_actor"] == "${{ github.repository_owner }}"
+
+
+def test_the_maintainers_claude_can_edit_and_push_its_own_branch_but_runs_no_code():
+    """The action itself adds what it needs to commit, push its one branch and update its comment
+    (src/modes/tag/index.ts at the pinned commit). acceptEdits lets it edit files in the checkout;
+    naming Edit or Write here would let it write anywhere on the runner."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    tools = allowed_tools(step)
+    assert all(t in ("Read", "Grep", "Glob") or t.startswith(("Bash(gh issue view:", "Bash(gh pr view:",
+                                                              "Bash(gh pr diff:"))
+               for t in tools), tools
+    assert re.search(r"--permission-mode acceptEdits\s", step["with"]["claude_args"])
+
+
+def test_the_maintainers_claude_works_on_the_workflows_own_token_in_a_scrubbed_environment():
+    """That token can never change a workflow file and its pushes start no workflow. With no id token the
+    action cannot fetch the Claude GitHub App's token either."""
+    job = workflow("claude.yml")["jobs"]["claude"]
+    assert job["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
+    step, = claude_steps(job)
+    assert step["with"]["github_token"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert job["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
+    for rule in ("Read(//proc/**)", "Bash(gh * --jq*)", "Bash(gh * -q*)", "Bash(gh * --template*)",
+                 "Bash(gh * -t*)"):
+        assert rule in step["with"]["claude_args"], rule
+    for s in steps(job):
+        if "actions/checkout" in s.get("uses", ""):
+            assert (s.get("with") or {}).get("persist-credentials") is False
 
 
 def test_a_release_starts_when_the_version_on_main_changes_or_when_the_maintainer_starts_it():

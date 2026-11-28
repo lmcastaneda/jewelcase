@@ -35,6 +35,11 @@ automation is built on the assumption that such text may be hostile:
   release can only read; the job that publishes it runs no code. A tag, once made, cannot be moved or
   deleted by the automation, and a tag that stands on another commit stops the release.
 - The credential the AI runs on is available only to workflows on `main`.
+- The maintainer can ask Claude for something by writing `@claude` in a comment; only the owner's comment
+  starts it. Claude then reads the repository, the issue or pull request, and the owner's comments, no one
+  else's. The issue's own text still reaches it, and a stranger may have written that. It can edit files,
+  commit, push a branch of its own (never to `main`, never a workflow file) and answer in a comment. It
+  runs no code, and its answer is not filtered.
 
 This lowers the risk; it does not remove it. The second review is done by an AI too, and it reads a change
 that began as a stranger's words. A change that passes every rule and still does harm is possible, which is

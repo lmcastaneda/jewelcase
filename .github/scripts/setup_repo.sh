@@ -90,5 +90,4 @@ gh api -X PUT "repos/$REPO/private-vulnerability-reporting" >/dev/null || true
 echo "Done. Still to do by hand:"
 echo "  1. Store Claude's token (from \`claude setup-token\`) in the environment:"
 echo "       gh secret set CLAUDE_CODE_OAUTH_TOKEN --env claude --repo $REPO"
-echo "  2. For @claude mentions only: install the Claude GitHub App on $REPO: https://github.com/apps/claude"
-echo "  3. Settings > General > Releases: switch on release immutability, so a published file cannot be replaced."
+echo "  2. Settings > General > Releases: switch on release immutability, so a published file cannot be replaced."

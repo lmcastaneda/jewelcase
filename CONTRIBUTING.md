@@ -58,7 +58,9 @@ The AppImage on the Releases page is built and published by a workflow when the 
 ## For the maintainer
 
 - Write `@claude` in a comment on an issue or in a pull request's conversation to ask Claude for
-  something there. Read the thread first: Claude reads all of it, whoever wrote it.
+  something there. Only your comment starts it, and it reads only your comments, but the issue itself
+  may be a stranger's text. It can push a branch and give you a link to open a pull request from it. It
+  runs no code, so it cannot run the tests.
 - The label `hold` on a pull request or on its issue stops it merging by itself, also after it was approved.
 - On one of Claude's pull requests GitHub shows a run of the tests that waits for your approval. Leave
   it: the fix workflow has started the tests already, and their result is the status `tests`.
@@ -70,5 +72,5 @@ The AppImage on the Releases page is built and published by a workflow when the 
   version (the first release, or a second try), tick **publish** instead. With neither, the run is a
   trial: it builds and checks the AppImage and publishes nothing.
 - Setting up a fresh copy of the repository: push `main`, run `.github/scripts/setup_repo.sh OWNER/REPO`,
-  and follow the three steps it prints. Claude's token lives in an environment tied to `main`, so a
+  and follow the two steps it prints. Claude's token lives in an environment tied to `main`, so a
   workflow on any other branch cannot read it.
