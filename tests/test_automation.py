@@ -979,17 +979,20 @@ def test_the_maintainers_claude_can_edit_commit_and_push_one_branch_but_runs_no_
     at the pinned commit). It pushes only the branch it was set up on: a new one on an issue, the pull
     request's own branch on an open pull request (src/github/operations/branch.ts, scripts/git-push.sh).
     With the environment scrubbed Claude Code runs in default mode whatever mode it is given, so its
-    edits come from the rules: Edit and Write scoped to the checkout. A bare Edit or Write would let it
-    write anywhere on the runner."""
+    edits come from one rule scoped to the checkout. An Edit rule covers every tool that changes a file,
+    Write included; Claude Code matches no Write rule at all. A bare Edit would let it write anywhere on
+    the runner."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
-    assert set(allowed_tools(step)) == {"Read", "Grep", "Glob", "Edit(./**)", "Write(./**)"}
+    assert set(allowed_tools(step)) == {"Read", "Grep", "Glob", "Edit(./**)"}
     assert re.findall(r"--permission-mode (\S+)", step["with"]["claude_args"]) == ["default"]
 
 
 def test_the_maintainers_claude_may_not_write_a_workflow_file_its_push_would_be_refused_for():
-    """The workflows' token can push no workflow file, and GitHub then refuses the whole push."""
+    """The workflows' token can push no workflow file, and GitHub then refuses the whole push. The Edit
+    rule refuses Write too."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
-    assert {"Edit(./.github/workflows/**)", "Write(./.github/workflows/**)"} <= set(disallowed_tools(step))
+    assert "Edit(./.github/workflows/**)" in disallowed_tools(step)
+    assert not any(t.startswith("Write(") for t in allowed_tools(step) + disallowed_tools(step))
 
 
 def test_nothing_else_on_the_maintainers_claude_step_widens_what_it_may_do():
@@ -997,6 +1000,7 @@ def test_nothing_else_on_the_maintainers_claude_step_widens_what_it_may_do():
     spelled, and some of its inputs open it to strangers or to forks; any other switch (--settings,
     --add-dir, --mcp-config) widens it too."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert set(step) == {"uses", "with"}, "a step's own env would win over the job's scrub"
     assert set(step["with"]) == {"claude_code_oauth_token", "github_token", "include_comments_by_actor",
                                  "claude_args"}
     words = shlex.split(step["with"]["claude_args"])
@@ -1018,6 +1022,27 @@ def test_the_maintainers_claude_works_on_the_workflows_own_token_in_a_scrubbed_e
     for s in steps(job):
         if "actions/checkout" in s.get("uses", ""):
             assert (s.get("with") or {}).get("persist-credentials") is False
+
+
+def test_a_job_that_scrubs_claudes_environment_has_bubblewrap_working_before_claude_starts():
+    """With the scrub on, Claude Code refuses to start without bubblewrap, and the runner image has none.
+    The action installs it only with allowed_non_write_users; any other scrubbed job installs it itself,
+    lets it make namespaces (Ubuntu 24.04 forbids that by default) and stops if it still cannot."""
+    checked = set()
+    for file, name, job, _ in all_jobs():
+        for step in claude_steps(job):
+            if ((job.get("env") or {}).get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") != "1"
+                    or step["with"].get("allowed_non_write_users")):
+                continue
+            checked.add(f"{file}:{name}")
+            before = steps(job)[:steps(job).index(step)]
+            script = "\n".join(s.get("run", "") for s in before)
+            assert re.search(r"apt-get install .*\bbubblewrap\b", script), f"{file}:{name}"
+            assert "sysctl -w kernel.apparmor_restrict_unprivileged_userns=0" in script, f"{file}:{name}"
+            assert re.search(r"^\s*bwrap [^|;&#]*--unshare-pid[^|;&#]*$", script, re.M), \
+                f"{file}:{name} never tries it, or goes on when it fails"
+            assert not any(s.get("continue-on-error") for s in before), f"{file}:{name}"
+    assert "claude.yml:claude" in checked
 
 
 def test_a_release_starts_when_the_version_on_main_changes_or_when_the_maintainer_starts_it():

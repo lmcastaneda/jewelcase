@@ -37,6 +37,16 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+      # With the environment scrubbed Claude Code will not start without bubblewrap, and the runner has
+      # none. The action installs it only for strangers (allowed_non_write_users), which this job does
+      # not take, so it is done here: Ubuntu 24.04 also has to be told to let it make namespaces, and
+      # the last line stops the job here if it still cannot.
+      - name: Bubblewrap for Claude Code
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --dev /dev --unshare-pid true
       - uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -44,10 +54,11 @@ jobs:
           include_comments_by_actor: ${{ github.repository_owner }}
           # The action adds the tools it needs to commit, push its one branch and update its comment.
           # With the environment scrubbed Claude Code runs in default mode whatever mode it is given, so
-          # edits come from the rules: Edit and Write in the checkout only (a bare Edit or Write would
-          # reach anywhere on the runner), and never a workflow file, which this token cannot push.
+          # edits come from the rules: Edit in the checkout only (a bare Edit would reach anywhere on the
+          # runner), and never a workflow file, which this token cannot push. An Edit rule covers Write
+          # too; Claude Code matches no Write rule.
           # No gh: `gh issue view --comments` prints everyone's comments.
           claude_args: |
             --permission-mode default
-            --allowedTools "Read,Grep,Glob,Edit(./**),Write(./**)"
-            --disallowedTools "Read(//proc/**),Bash(gh * --jq*),Bash(gh * -q*),Bash(gh * --template*),Bash(gh * -t*),Edit(./.github/workflows/**),Write(./.github/workflows/**)"
+            --allowedTools "Read,Grep,Glob,Edit(./**)"
+            --disallowedTools "Read(//proc/**),Bash(gh * --jq*),Bash(gh * -q*),Bash(gh * --template*),Bash(gh * -t*),Edit(./.github/workflows/**)"
