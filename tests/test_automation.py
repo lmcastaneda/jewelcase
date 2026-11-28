@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -977,23 +978,30 @@ def test_the_maintainers_claude_can_edit_commit_and_push_one_branch_but_runs_no_
     """The action itself adds what it needs to commit, push and update its comment (src/modes/tag/index.ts
     at the pinned commit). It pushes only the branch it was set up on: a new one on an issue, the pull
     request's own branch on an open pull request (src/github/operations/branch.ts, scripts/git-push.sh).
-    acceptEdits lets it edit files in the checkout; naming Edit or Write here would let it write anywhere
-    on the runner."""
+    With the environment scrubbed Claude Code runs in default mode whatever mode it is given, so its
+    edits come from the rules: Edit and Write scoped to the checkout. A bare Edit or Write would let it
+    write anywhere on the runner."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
-    assert set(allowed_tools(step)) == {"Read", "Grep", "Glob"}
-    assert re.findall(r"--permission-mode (\S+)", step["with"]["claude_args"]) == ["acceptEdits"]
+    assert set(allowed_tools(step)) == {"Read", "Grep", "Glob", "Edit(./**)", "Write(./**)"}
+    assert re.findall(r"--permission-mode (\S+)", step["with"]["claude_args"]) == ["default"]
+
+
+def test_the_maintainers_claude_may_not_write_a_workflow_file_its_push_would_be_refused_for():
+    """The workflows' token can push no workflow file, and GitHub then refuses the whole push."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert {"Edit(./.github/workflows/**)", "Write(./.github/workflows/**)"} <= set(disallowed_tools(step))
 
 
 def test_nothing_else_on_the_maintainers_claude_step_widens_what_it_may_do():
-    """The action takes the last permission mode it is given and adds up every tool list, and some of its
-    inputs open it to strangers or to forks."""
+    """The action takes the last permission mode it is given and adds up every tool list, however it is
+    spelled, and some of its inputs open it to strangers or to forks; any other switch (--settings,
+    --add-dir, --mcp-config) widens it too."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
     assert set(step["with"]) == {"claude_code_oauth_token", "github_token", "include_comments_by_actor",
                                  "claude_args"}
-    args = step["with"]["claude_args"]
-    for switch in ("--permission-mode", "--allowedTools", "--disallowedTools"):
-        assert args.count(switch) == 1, switch
-    assert "skip-permissions" not in args
+    words = shlex.split(step["with"]["claude_args"])
+    assert words[::2] == ["--permission-mode", "--allowedTools", "--disallowedTools"]
+    assert not any(w.startswith("-") for w in words[1::2])
 
 
 def test_the_maintainers_claude_works_on_the_workflows_own_token_in_a_scrubbed_environment():

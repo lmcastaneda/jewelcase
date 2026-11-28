@@ -43,9 +43,11 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           include_comments_by_actor: ${{ github.repository_owner }}
           # The action adds the tools it needs to commit, push its one branch and update its comment.
-          # acceptEdits lets Claude edit files in the checkout; listing Edit or Write would let it write
-          # anywhere on the runner. No gh: `gh issue view --comments` prints everyone's comments.
+          # With the environment scrubbed Claude Code runs in default mode whatever mode it is given, so
+          # edits come from the rules: Edit and Write in the checkout only (a bare Edit or Write would
+          # reach anywhere on the runner), and never a workflow file, which this token cannot push.
+          # No gh: `gh issue view --comments` prints everyone's comments.
           claude_args: |
-            --permission-mode acceptEdits
-            --allowedTools "Read,Grep,Glob"
-            --disallowedTools "Read(//proc/**),Bash(gh * --jq*),Bash(gh * -q*),Bash(gh * --template*),Bash(gh * -t*)"
+            --permission-mode default
+            --allowedTools "Read,Grep,Glob,Edit(./**),Write(./**)"
+            --disallowedTools "Read(//proc/**),Bash(gh * --jq*),Bash(gh * -q*),Bash(gh * --template*),Bash(gh * -t*),Edit(./.github/workflows/**),Write(./.github/workflows/**)"
