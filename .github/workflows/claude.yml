@@ -1,8 +1,10 @@
 # The maintainer can ask Claude for something by writing @claude in a comment on an issue or in the
 # conversation of a pull request. Only the owner's comment starts this; anyone else is ignored. Claude
-# reads the issue or pull request itself and the owner's comments, no one else's. It may edit files in
-# the checkout, commit, push a branch of its own and answer in a comment, but it runs no code. It works on
-# the workflows' own token, which can never change a workflow file and whose pushes start no workflow.
+# reads the issue or pull request itself and the owner's comments, no one else's, and has no tool that
+# fetches more from GitHub. It may edit files in the checkout, commit, push and answer in a comment, but
+# it runs no code. On an issue it pushes a new branch of its own; on an open pull request it pushes to
+# that pull request's branch, whose checks then have to be started again. It works on the workflows' own
+# token, which can never change a workflow file and whose pushes start no workflow.
 # Its answer is posted as Claude writes it, without the filter triage goes through.
 # (Comments inside a review do not start it: those events run the workflow file as the pull request has
 # it, and such a run must never hold Claude's token.)
@@ -42,8 +44,8 @@ jobs:
           include_comments_by_actor: ${{ github.repository_owner }}
           # The action adds the tools it needs to commit, push its one branch and update its comment.
           # acceptEdits lets Claude edit files in the checkout; listing Edit or Write would let it write
-          # anywhere on the runner.
+          # anywhere on the runner. No gh: `gh issue view --comments` prints everyone's comments.
           claude_args: |
             --permission-mode acceptEdits
-            --allowedTools "Read,Grep,Glob,Bash(gh issue view:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
+            --allowedTools "Read,Grep,Glob"
             --disallowedTools "Read(//proc/**),Bash(gh * --jq*),Bash(gh * -q*),Bash(gh * --template*),Bash(gh * -t*)"

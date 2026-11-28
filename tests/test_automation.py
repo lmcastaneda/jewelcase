@@ -591,8 +591,10 @@ def test_every_job_with_claudes_token_starts_from_an_event_that_runs_on_main():
             assert set(doc["on"]) <= on_main, f"{file} listens to {sorted(set(doc['on']) - on_main)}"
 
 
-def test_a_job_where_claude_reads_strangers_text_can_write_nothing_but_issue_labels_and_comments():
-    """Triage, the fix writer and the reviewer all read text anyone can write."""
+def test_a_job_where_claude_reads_strangers_text_can_write_nothing_but_issue_labels_and_comments_unless_only_the_owner_starts_it():
+    """Triage, the fix writer and the reviewer all read text anyone can write. The maintainer's @claude
+    writes more, and the issue it reads may be a stranger's too, but only the owner starts it (the
+    claude.yml tests further down)."""
     for file, name in (("triage.yml", "triage"), ("fix.yml", "write"), ("gate.yml", "review")):
         job = workflow(file)["jobs"][name]
         writes = {k for k, v in job["permissions"].items() if v == "write"}
@@ -955,27 +957,43 @@ def test_only_these_jobs_may_write_to_the_repository_and_only_the_one_the_owner_
 
 def test_the_maintainers_claude_starts_only_from_the_owners_comment():
     job = workflow("claude.yml")["jobs"]["claude"]
-    assert set(workflow("claude.yml")["on"]) == {"issue_comment"}
+    assert workflow("claude.yml")["on"] == {"issue_comment": {"types": ["created"]}}
     assert job["if"] == ("contains(github.event.comment.body, '@claude') && "
                          "github.event.comment.author_association == 'OWNER'")
 
 
 def test_the_maintainers_claude_reads_only_the_owners_comments_in_the_thread():
-    """The issue's own text still reaches it; the comments of everyone else do not."""
+    """The issue's own text still reaches it; the comments of everyone else do not. The action builds the
+    prompt from the issue or pull request and the owner's comments; no tool may fetch a thread itself,
+    since `gh issue view --comments` and its kind print everyone's comments on any issue."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
     assert step["with"]["include_comments_by_actor"] == "${{ github.repository_owner }}"
+    reaches_github = [t for t in allowed_tools(step)
+                      if t.startswith(("Bash(gh", "Bash(curl", "Bash(wget", "WebFetch", "mcp__github"))]
+    assert reaches_github == []
 
 
-def test_the_maintainers_claude_can_edit_and_push_its_own_branch_but_runs_no_code():
-    """The action itself adds what it needs to commit, push its one branch and update its comment
-    (src/modes/tag/index.ts at the pinned commit). acceptEdits lets it edit files in the checkout;
-    naming Edit or Write here would let it write anywhere on the runner."""
+def test_the_maintainers_claude_can_edit_commit_and_push_one_branch_but_runs_no_code():
+    """The action itself adds what it needs to commit, push and update its comment (src/modes/tag/index.ts
+    at the pinned commit). It pushes only the branch it was set up on: a new one on an issue, the pull
+    request's own branch on an open pull request (src/github/operations/branch.ts, scripts/git-push.sh).
+    acceptEdits lets it edit files in the checkout; naming Edit or Write here would let it write anywhere
+    on the runner."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
-    tools = allowed_tools(step)
-    assert all(t in ("Read", "Grep", "Glob") or t.startswith(("Bash(gh issue view:", "Bash(gh pr view:",
-                                                              "Bash(gh pr diff:"))
-               for t in tools), tools
-    assert re.search(r"--permission-mode acceptEdits\s", step["with"]["claude_args"])
+    assert set(allowed_tools(step)) == {"Read", "Grep", "Glob"}
+    assert re.findall(r"--permission-mode (\S+)", step["with"]["claude_args"]) == ["acceptEdits"]
+
+
+def test_nothing_else_on_the_maintainers_claude_step_widens_what_it_may_do():
+    """The action takes the last permission mode it is given and adds up every tool list, and some of its
+    inputs open it to strangers or to forks."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert set(step["with"]) == {"claude_code_oauth_token", "github_token", "include_comments_by_actor",
+                                 "claude_args"}
+    args = step["with"]["claude_args"]
+    for switch in ("--permission-mode", "--allowedTools", "--disallowedTools"):
+        assert args.count(switch) == 1, switch
+    assert "skip-permissions" not in args
 
 
 def test_the_maintainers_claude_works_on_the_workflows_own_token_in_a_scrubbed_environment():
