@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -731,6 +732,90 @@ def test_the_texts_for_the_pull_request_are_copied_and_a_link_in_their_place_is_
     assert (out / "title.txt").read_text() == "Fix the thing\n"
     assert (out / "body.md").read_text() == "What was wrong.\n"
     assert not (out / "note.md").exists()
+
+
+GIVE_UP = "Give up administrator rights and check the isolation"
+
+
+def give_up_rights(tmp_path, sudo_works=False, docker_answers=False, bwrap_sees="/proc/1"):
+    """Run the step that gives up administrator rights and checks the isolation, with stand-ins for sudo,
+    docker and bwrap and nothing else on the PATH, so that nothing on this machine is changed. The
+    stand-ins answer as the machine would once the step has done its part: whether sudo still works,
+    whether docker still answers, and what a process started with bwrap sees in /proc (None: bwrap
+    fails). Returns the step's exit status, what it printed, and every call it made to them in order."""
+    step = next((s for s in steps(workflow("fix.yml")["jobs"]["write"]) if s.get("name") == GIVE_UP), None)
+    assert step, f"the job has no step {GIVE_UP!r}"
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    stand_ins = {
+        "sudo": 'if [ "$*" = "-n true" ]; then [ "$SUDO_WORKS" = yes ]; exit; fi',
+        "docker": '[ "$DOCKER_ANSWERS" = yes ]',
+        "bwrap": '[ -n "$BWRAP_SEES" ] || exit 1\necho "$BWRAP_SEES"',
+    }
+    for name, body in stand_ins.items():
+        (bin_ / name).write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> "$CALLS"\n{body}\n')
+        (bin_ / name).chmod(0o755)
+    calls = tmp_path / "calls.log"
+    env = {"PATH": str(bin_), "CALLS": str(calls), "SUDO_WORKS": "yes" if sudo_works else "no",
+           "DOCKER_ANSWERS": "yes" if docker_answers else "no", "BWRAP_SEES": bwrap_sees or ""}
+    bash = shutil.which("bash")               # found here: the step's PATH holds only the stand-ins
+    assert bash
+    done = subprocess.run([bash, "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
+                          capture_output=True, text=True)
+    return done.returncode, done.stdout, calls.read_text().splitlines() if calls.exists() else []
+
+
+def test_the_fix_writer_does_not_start_while_sudo_still_works(tmp_path):
+    status, printed, _ = give_up_rights(tmp_path, sudo_works=True)
+    assert status != 0
+    assert len(printed.splitlines()) == 3, printed          # one line per check, and every check is made
+
+
+def test_the_fix_writer_does_not_start_while_docker_still_answers(tmp_path):
+    status, printed, _ = give_up_rights(tmp_path, docker_answers=True)
+    assert status != 0
+    assert len(printed.splitlines()) == 3, printed
+
+
+@pytest.mark.parametrize("seen", ["/proc/1 /proc/2 /proc/731 /proc/4096", None])
+def test_the_fix_writer_does_not_start_when_bubblewrap_cannot_give_a_process_its_own_pid_namespace(tmp_path, seen):
+    status, printed, _ = give_up_rights(tmp_path, bwrap_sees=seen)
+    assert status != 0
+    assert len(printed.splitlines()) == 3, printed
+
+
+def test_the_fix_writer_starts_when_sudo_and_docker_are_gone_and_bubblewrap_works(tmp_path):
+    status, printed, calls = give_up_rights(tmp_path)
+    assert status == 0, printed
+    assert len(printed.splitlines()) == 3, printed
+    # docker is made unusable while sudo still works, then sudo goes, and only then is anything checked
+    docker_off = next(i for i, c in enumerate(calls) if c.startswith("sudo ") and "docker" in c)
+    sudo_off = next(i for i, c in enumerate(calls) if c.startswith("sudo ") and "sudo" in c[len("sudo "):])
+    first_check = calls.index("sudo -n true")
+    assert docker_off < sudo_off < first_check, calls
+    assert "docker info" in calls[first_check:], calls
+    bwrap, = [c for c in calls if c.startswith("bwrap ")]
+    assert "--unshare-pid" in bwrap, bwrap
+
+
+def test_the_check_is_the_last_step_before_claudes_and_nothing_after_it_calls_sudo():
+    """The action installs bubblewrap and socat itself, with sudo; once sudo is gone it cannot, so the job
+    does it first. The action's own steps are its own; this is about the job's."""
+    job = workflow("fix.yml")["jobs"]["write"]
+    job_steps = steps(job)
+    names = [s.get("name") for s in job_steps]
+    claude, = claude_steps(job)
+    assert GIVE_UP in names, names
+    check = names.index(GIVE_UP)
+    assert job_steps[check + 1] is claude
+    tools = job_steps[names.index("Tools the tests use")]["run"]
+    assert names.index("Tools the tests use") < check
+    install, = [line for line in tools.replace("\\\n", " ").splitlines() if "apt-get install" in line]
+    assert "bubblewrap" in install.split() and "socat" in install.split(), install
+    assert "kernel.apparmor_restrict_unprivileged_userns=0" in tools
+    assert "/proc/sys/kernel/apparmor_restrict_unprivileged_userns" in tools
+    later = [s for s in job_steps[check + 1:] if "run" in s]
+    assert later and not any(re.search(r"\bsudo\b", s["run"]) for s in later), [s.get("name") for s in later]
 
 
 def test_the_reviewer_can_only_look():
