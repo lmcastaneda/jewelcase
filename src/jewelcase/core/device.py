@@ -104,6 +104,17 @@ class Device(ABC):
     @abstractmethod
     def push(self, local: Path, remote: str, progress: Progress | None = None) -> None: ...
     @abstractmethod
+    def resume_push(self, local: Path, remote: str, progress: Progress | None = None) -> int:
+        """Copy `local` to `remote`, going on from the bytes `remote` already holds; return how many there were.
+
+        A missing or empty `remote` is copied from the beginning (0). One holding n bytes, n no more than
+        `local`'s size, gets only the bytes from n on, after what is there (n). One holding more than `local`
+        cannot be its start: it is replaced and the copy starts over (0). Contents are never compared or
+        hashed here: whether the finished file is right is the caller's check. If the device goes away part
+        way, what arrived stays where the device can keep it, so the next call goes on from there.
+        `progress` is told bytes of the whole file, never less than n, ending with the full size. Errors are
+        those of `push`, and nothing is removed on an error."""
+    @abstractmethod
     def pull(self, remote: str, local: Path, progress: Progress | None = None) -> str: ...
     @abstractmethod
     def md5(self, path: str) -> str: ...

@@ -247,9 +247,25 @@ class CardDevice(Device):
             raise self._fail(e, path)
 
     def push(self, local: Path, remote: str, progress: Progress | None = None) -> None:
+        self._send(local, remote, 0, progress)
+
+    def resume_push(self, local: Path, remote: str, progress: Progress | None = None) -> int:
+        there = self.stat(remote)
+        try:
+            size = os.stat(local).st_size
+        except OSError as e:
+            raise self._library_error(e, local)
+        start = there.size if there and there.size <= size else 0
+        if progress:
+            progress(start)
+        self._send(local, remote, start, progress)
+        return start
+
+    def _send(self, local: Path, remote: str, start: int, progress: Progress | None) -> None:
+        """Send `local` from byte `start` on, after the `start` bytes `remote` holds; at 0 `remote` is replaced."""
         self._check()
         dst = self._p(remote)
-        done = 0
+        sent = 0
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
         except OSError as e:
@@ -260,7 +276,11 @@ class CardDevice(Device):
             raise self._library_error(e, local)
         with src:
             try:
-                out = open(dst, "wb")
+                src.seek(start)
+            except OSError as e:
+                raise self._library_error(e, local)
+            try:
+                out = open(dst, "ab" if start else "wb")
             except OSError as e:
                 raise self._fail(e, remote)
             with out:
@@ -275,9 +295,9 @@ class CardDevice(Device):
                         out.write(block)
                     except OSError as e:
                         raise self._fail(e, remote)
-                    done += len(block)
+                    sent += len(block)
                     if progress:
-                        progress(done)
+                        progress(start + sent)
                 try:
                     self._flushed(out)
                 except OSError as e:

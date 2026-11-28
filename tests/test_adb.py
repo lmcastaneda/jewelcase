@@ -1,3 +1,5 @@
+import io
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -254,3 +256,120 @@ def test_a_grant_that_was_not_kept_and_other_providers_are_not_folders_the_app_h
 
 def test_a_dump_that_cannot_be_read_gives_no_grants():
     assert adb.parse_uri_grants("") == {} and adb.parse_uri_grants("Permission Denial: nope") == {}
+
+
+class FakePopen:
+    """Stands in for subprocess.Popen: records argv and the bytes its standard input delivers, read from the
+    file descriptor the way adb would read them, and ends with the given exit code and error text."""
+
+    def __init__(self, rc=0, err=b""):
+        self.calls, self.rc, self.err = [], rc, err
+
+    def __call__(self, argv, stdin=None, **kw):
+        fed = None
+        if stdin is not None:
+            chunks = []
+            while block := os.read(stdin.fileno(), 1 << 16):
+                chunks.append(block)
+            fed = b"".join(chunks)
+        self.calls.append((argv, fed))
+        return _Proc(self.rc, self.err)
+
+
+class _Proc:
+    def __init__(self, rc, err):
+        self.returncode, self.stderr = None, io.BytesIO(err)
+        self._rc = rc
+
+    def wait(self, timeout=None):
+        self.returncode = self._rc
+        return self._rc
+
+    def kill(self):
+        pass
+
+
+class LostRun(FakeRun):
+    """A device that has gone: asked whether it is still there, adb says no."""
+
+    def __call__(self, argv, **kw):
+        if argv[3] == "get-state":
+            return subprocess.CompletedProcess(argv, 1, b"", b"error: device 'SER1' not found\n")
+        return super().__call__(argv, **kw)
+
+
+NOT_THERE = (b"", b"stat: '/c/g.chd.part': No such file or directory\n", 1)
+
+
+def streaming(transport, on_device, popen=None, run_class=FakeRun):
+    """An AdbDevice on the given connection whose `stat -c %s` of the target answers `on_device`."""
+    run, popen = run_class(on_device), popen or FakePopen()
+    target = adb.AdbTarget("SER1", "device", "RG 477V", transport)
+    return adb.AdbDevice("/bin/adb", target, run=run, popen=popen), run, popen
+
+
+def _source(tmp_path, size=10_000):
+    src = tmp_path / "g.chd"
+    src.write_bytes((bytes(range(256)) * (size // 256 + 1))[:size])
+    return src
+
+
+def test_resuming_over_usb_with_nothing_on_the_device_is_a_plain_adb_push(tmp_path):
+    src = _source(tmp_path)
+    dev, _, popen = streaming("usb", NOT_THERE)
+    assert dev.resume_push(src, "/c/g.chd.part") == 0
+    assert popen.calls == [(["/bin/adb", "-s", "SER1", "push", str(src), "/c/g.chd.part"], None)]
+
+
+def test_resuming_over_wifi_from_the_beginning_streams_the_file_so_a_half_copy_can_stay(tmp_path):
+    src = _source(tmp_path)
+    dev, _, popen = streaming("wifi", NOT_THERE)
+    seen = []
+    assert dev.resume_push(src, "/c/g.chd.part", progress=seen.append) == 0
+    [(argv, fed)] = popen.calls
+    assert argv == ["/bin/adb", "-s", "SER1", "shell", "cat > /c/g.chd.part"]
+    assert fed == src.read_bytes()
+    assert seen[-1] == 10_000
+
+
+@pytest.mark.parametrize("transport", ["usb", "wifi"])
+def test_resuming_a_half_copied_file_appends_only_the_missing_bytes(tmp_path, transport):
+    src = _source(tmp_path)
+    dev, run, popen = streaming(transport, (b"3000\n", b"", 0))
+    seen = []
+    assert dev.resume_push(src, "/c/g.chd.part", progress=seen.append) == 3000
+    assert run.calls[0][0][4] == "stat -c %s /c/g.chd.part"
+    [(argv, fed)] = popen.calls
+    assert argv == ["/bin/adb", "-s", "SER1", "shell", "cat >> /c/g.chd.part"]
+    assert fed == src.read_bytes()[3000:]
+    assert seen and min(seen) >= 3000 and seen[-1] == 10_000
+
+
+def test_resuming_over_wifi_onto_a_longer_file_starts_over(tmp_path):
+    src = _source(tmp_path)
+    dev, _, popen = streaming("wifi", (b"12000\n", b"", 0))
+    assert dev.resume_push(src, "/c/g.chd.part") == 0
+    [(argv, fed)] = popen.calls
+    assert argv[4] == "cat > /c/g.chd.part" and fed == src.read_bytes()
+
+
+def test_a_streamed_path_with_spaces_and_quotes_is_quoted(tmp_path):
+    path = "/storage/X/ps2/Baldur's Gate (USA) & More.chd.part"
+    dev, run, popen = streaming("wifi", (b"3000\n", b"", 0))
+    dev.resume_push(_source(tmp_path), path)
+    assert shlex.split(run.calls[0][0][4]) == ["stat", "-c", "%s", path]
+    assert popen.calls[0][0][4] == "cat >> " + shlex.quote(path)
+    assert shlex.split(popen.calls[0][0][4]) == ["cat", ">>", path]
+
+
+def test_a_streamed_push_the_device_refuses_is_a_device_error_and_a_lost_device_is_device_gone(tmp_path):
+    src = _source(tmp_path)
+    refused = FakePopen(1, b"/system/bin/sh: can't create /c/g.chd.part: Read-only file system\n")
+    dev, _, _ = streaming("wifi", (b"3000\n", b"", 0), popen=refused)
+    with pytest.raises(DeviceError, match="Read-only") as e:
+        dev.resume_push(src, "/c/g.chd.part")
+    assert not isinstance(e.value, DeviceGone)
+    dev, run, _ = streaming("wifi", (b"3000\n", b"", 0), popen=FakePopen(255, b""), run_class=LostRun)
+    with pytest.raises(DeviceGone):
+        dev.resume_push(src, "/c/g.chd.part")
+    assert not any("rm" in argv[4] for argv, _ in run.calls)     # nothing is removed on an error

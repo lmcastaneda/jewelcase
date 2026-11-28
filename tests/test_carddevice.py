@@ -365,3 +365,52 @@ def test_an_io_error_reading_the_library_while_pushing_is_not_a_missing_card(dev
     with pytest.raises(DeviceError) as e:
         dev.push(src, "/g.chd")
     assert not isinstance(e.value, DeviceGone) and str(src) in str(e.value)
+
+
+def _source(tmp_path, size=10_000):
+    src = tmp_path / "big.bin"
+    src.write_bytes((bytes(range(256)) * (size // 256 + 1))[:size])
+    return src
+
+
+def test_a_resumed_push_sends_only_what_is_missing(dev, card_dir, tmp_path):
+    src = _source(tmp_path)
+    (card_dir / "big.bin.part").write_bytes(src.read_bytes()[:3000])     # what a dropped copy left
+    seen = []
+    assert dev.resume_push(src, "/big.bin.part", progress=seen.append) == 3000
+    assert (card_dir / "big.bin.part").read_bytes() == src.read_bytes()
+    assert seen and min(seen) >= 3000 and seen[-1] == 10_000
+
+
+def test_a_resumed_push_never_looks_at_what_is_already_there(dev, card_dir, tmp_path):
+    src = _source(tmp_path)
+    (card_dir / "big.bin.part").write_bytes(b"?" * 3000)
+    assert dev.resume_push(src, "/big.bin.part") == 3000
+    assert (card_dir / "big.bin.part").read_bytes() == b"?" * 3000 + src.read_bytes()[3000:]
+
+
+def test_resuming_with_nothing_there_copies_from_the_beginning(dev, card_dir, tmp_path):
+    src = _source(tmp_path)
+    seen = []
+    assert dev.resume_push(src, "/roms/big.bin.part", progress=seen.append) == 0
+    assert (card_dir / "roms" / "big.bin.part").read_bytes() == src.read_bytes()
+    assert seen[-1] == 10_000
+
+
+def test_resuming_onto_a_longer_file_starts_over(dev, card_dir, tmp_path):
+    src = _source(tmp_path)
+    (card_dir / "big.bin.part").write_bytes(b"?" * 12_000)
+    assert dev.resume_push(src, "/big.bin.part") == 0
+    assert (card_dir / "big.bin.part").read_bytes() == src.read_bytes()
+
+
+def test_a_resumed_push_is_flushed_and_names_the_library_when_the_library_fails(dev, tmp_path, monkeypatch):
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(fd), real(fd))[1])
+    dev.resume_push(_source(tmp_path), "/g.bin.part")
+    assert synced
+    with pytest.raises(DeviceError) as e:
+        dev.resume_push(tmp_path / "gone" / "g.chd", "/roms/g.chd")
+    assert not isinstance(e.value, DeviceGone)
+    assert "gone/g.chd" in str(e.value) and "/roms/g.chd" not in str(e.value)
