@@ -4,7 +4,8 @@
 # fetches more from GitHub. It may edit files in the checkout, commit, push and answer in a comment, but
 # it runs no code. On an issue it pushes a new branch of its own; on an open pull request it pushes to
 # that pull request's branch, whose checks then have to be started again. It works on the workflows' own
-# token, which can never change a workflow file and whose pushes start no workflow.
+# token, which can never change a workflow file and whose pushes start no workflow. Git is handed that
+# token only when it pushes, so no file in the checkout holds it.
 # Its answer is posted as Claude writes it, without the filter triage goes through.
 # (Comments inside a review do not start it: those events run the workflow file as the pull request has
 # it, and such a run must never hold Claude's token.)
@@ -38,9 +39,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       # With the environment scrubbed Claude Code will not start without bubblewrap, and the runner has
-      # none. The action installs it only for strangers (allowed_non_write_users), which this job does
-      # not take, so it is done here: Ubuntu 24.04 also has to be told to let it make namespaces, and
-      # the last line stops the job here if it still cannot.
+      # none. The action tries to install it too, but goes on when that fails, so it is done here:
+      # Ubuntu 24.04 also has to be told to let it make namespaces, and the last line stops the job
+      # here if it still cannot.
       - name: Bubblewrap for Claude Code
         run: |
           sudo apt-get update -qq
@@ -52,6 +53,10 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           include_comments_by_actor: ${{ github.repository_owner }}
+          # Names only the owner, who has write anyway, so it lets in no one. It makes the action give
+          # git the token through a credential helper at push time instead of writing it into
+          # .git/config, a file Claude can read.
+          allowed_non_write_users: ${{ github.repository_owner }}
           # The action adds the tools it needs to commit, push its one branch and update its comment.
           # With the environment scrubbed Claude Code runs in default mode whatever mode it is given, so
           # edits come from the rules: Edit in the checkout only (a bare Edit would reach anywhere on the

@@ -1078,11 +1078,12 @@ def test_the_maintainers_claude_may_not_write_a_workflow_file_its_push_would_be_
 def test_nothing_else_on_the_maintainers_claude_step_widens_what_it_may_do():
     """The action takes the last permission mode it is given and adds up every tool list, however it is
     spelled, and some of its inputs open it to strangers or to forks; any other switch (--settings,
-    --add-dir, --mcp-config) widens it too."""
+    --add-dir, --mcp-config) widens it too. allowed_non_write_users names only the owner (see the test
+    that keeps the job's token out of the checkout)."""
     step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
     assert set(step) == {"uses", "with"}, "a step's own env would win over the job's scrub"
     assert set(step["with"]) == {"claude_code_oauth_token", "github_token", "include_comments_by_actor",
-                                 "claude_args"}
+                                 "allowed_non_write_users", "claude_args"}
     words = shlex.split(step["with"]["claude_args"])
     assert words[::2] == ["--permission-mode", "--allowedTools", "--disallowedTools"]
     assert not any(w.startswith("-") for w in words[1::2])
@@ -1090,7 +1091,8 @@ def test_nothing_else_on_the_maintainers_claude_step_widens_what_it_may_do():
 
 def test_the_maintainers_claude_works_on_the_workflows_own_token_in_a_scrubbed_environment():
     """That token can never change a workflow file and its pushes start no workflow. With no id token the
-    action cannot fetch the Claude GitHub App's token either."""
+    action cannot fetch the Claude GitHub App's token either. Git gets it from GH_TOKEN through the
+    action's credential helper, which the scrub leaves to the programs Claude starts."""
     job = workflow("claude.yml")["jobs"]["claude"]
     assert job["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
     step, = claude_steps(job)
@@ -1104,15 +1106,30 @@ def test_the_maintainers_claude_works_on_the_workflows_own_token_in_a_scrubbed_e
             assert (s.get("with") or {}).get("persist-credentials") is False
 
 
+def test_the_maintainers_claude_keeps_the_job_token_out_of_the_checkout_it_can_read():
+    """Without allowed_non_write_users the action writes the job's token into the origin URL in
+    .git/config, which Read, Grep and Glob may open while Claude reads a stranger's issue text. With it
+    the action backs git with a credential helper that reads GH_TOKEN only at push time, and the file
+    holds no token (src/github/operations/git-config.ts at the pinned commit). It lets in nobody new: the
+    write check is skipped only for the owner, who has write anyway, and the job still starts only from
+    the owner's comment. Never "*", which would skip it for everyone."""
+    job = workflow("claude.yml")["jobs"]["claude"]
+    step, = claude_steps(job)
+    assert step["with"]["allowed_non_write_users"] == "${{ github.repository_owner }}"
+    assert "github.event.comment.author_association == 'OWNER'" in job["if"]
+
+
 def test_a_job_that_scrubs_claudes_environment_has_bubblewrap_working_before_claude_starts():
     """With the scrub on, Claude Code refuses to start without bubblewrap, and the runner image has none.
-    The action installs it only with allowed_non_write_users; any other scrubbed job installs it itself,
-    lets it make namespaces (Ubuntu 24.04 forbids that by default) and stops if it still cannot."""
+    A job open to everyone (allowed_non_write_users "*") is left to the action. Any other scrubbed job,
+    the maintainer's claude among them though it names the owner there, installs it itself, lets it make
+    namespaces (Ubuntu 24.04 forbids that by default) and stops if it still cannot: the action's own try
+    goes on when it fails."""
     checked = set()
     for file, name, job, _ in all_jobs():
         for step in claude_steps(job):
             if ((job.get("env") or {}).get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") != "1"
-                    or step["with"].get("allowed_non_write_users")):
+                    or step["with"].get("allowed_non_write_users") == "*"):
                 continue
             checked.add(f"{file}:{name}")
             before = steps(job)[:steps(job).index(step)]
