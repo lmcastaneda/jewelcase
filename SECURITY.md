@@ -40,8 +40,8 @@ automation is built on the assumption that such text may be hostile:
   else's, and it has no tool to fetch more from GitHub. The issue's own text still reaches it, and a
   stranger may have written that. It can edit files, commit, push (never to `main`, never a workflow file)
   and answer in a comment. On an issue it pushes a new branch of its own; on an open pull request it pushes
-  to that pull request's branch, and that push starts no checks. It runs no code, and its answer is not
-  filtered.
+  to that pull request's branch, and that push starts no checks. The token it works on is kept out of the
+  files it can read. It runs no code, and its answer is not filtered.
 
 This lowers the risk; it does not remove it. The second review is done by an AI too, and it reads a change
 that began as a stranger's words. A change that passes every rule and still does harm is possible, which is
