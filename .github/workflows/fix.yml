@@ -160,11 +160,14 @@ jobs:
         if: always()
         run: |
           out="$RUNNER_TEMP/out"
-          mkdir -p "$out"
+          rm -rf "$out"
+          mkdir "$out"
           # Git runs only in a new repository, never in the work tree the session left, and the fix
-          # is measured from the commit this job checked out.
+          # is measured from the commit this job checked out. Git takes its settings from this step
+          # alone, and the folder handed on holds only what this step made.
+          git() { env -i PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git "$@"; }
           clean="$(mktemp -d "$RUNNER_TEMP/clean.XXXXXX")"
-          git init -q --bare --initial-branch=fix "$clean"
+          git init -q --bare --template= --initial-branch=fix "$clean"
           if git -C "$clean" fetch -q --no-tags "$GITHUB_WORKSPACE" HEAD:refs/heads/fix \
             && git -C "$clean" merge-base --is-ancestor "$GITHUB_SHA" fix \
             && [ "$(git -C "$clean" rev-parse fix)" != "$GITHUB_SHA" ]; then

@@ -669,7 +669,7 @@ def pack(work, env, base):
     """Run the step that packs the fix writer's work, as the job does. Returns the folder it fills."""
     step = next(s for s in steps(workflow("fix.yml")["jobs"]["write"]) if s.get("name") == "Pack what Claude made")
     runner = work.parent / "runner"
-    runner.mkdir()
+    runner.mkdir(exist_ok=True)               # a test may have put something there first
     env = {**env, "RUNNER_TEMP": str(runner), "GITHUB_WORKSPACE": str(work), "GITHUB_SHA": base}
     done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=work, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -735,6 +735,86 @@ def test_the_texts_for_the_pull_request_are_copied_and_a_link_in_their_place_is_
     assert (out / "title.txt").read_text() == "Fix the thing\n"
     assert (out / "body.md").read_text() == "What was wrong.\n"
     assert not (out / "note.md").exists()
+
+
+def planted_hook(tmp_path, hooks):
+    """A hook folder whose reference-transaction hook leaves a marker when git runs it. Returns the marker."""
+    hooks.mkdir(parents=True)
+    marker = tmp_path / "hook-ran"
+    (hooks / "reference-transaction").write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+    (hooks / "reference-transaction").chmod(0o755)
+    return marker
+
+
+def hook_runs_with(env, tmp_path, marker):
+    """Whether git started with this environment, in a scratch repository, runs the planted hook."""
+    scratch = tmp_path / "scratch"
+    git(env, "init", "-q", str(scratch))
+    git(env, "-C", str(scratch), "commit", "-q", "--allow-empty", "-m", "probe")
+    return marker.exists()
+
+
+@pytest.mark.parametrize("where", ["global", "home", "count"])
+def test_packing_the_fix_reads_no_git_settings_but_the_steps_own(tmp_path, where):
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    hooks = tmp_path / "planted"
+    marker = planted_hook(tmp_path, hooks)
+    setting = f"[core]\n\thooksPath = {hooks}\n"
+    if where == "global":
+        (tmp_path / "planted.gitconfig").write_text(setting)
+        env = {**env, "GIT_CONFIG_GLOBAL": str(tmp_path / "planted.gitconfig")}
+    elif where == "home":
+        (tmp_path / ".gitconfig").write_text(setting)                       # HOME is tmp_path
+        env = {name: value for name, value in env.items() if name != "GIT_CONFIG_GLOBAL"}
+    else:
+        env = {**env, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": str(hooks)}
+    assert (pack(work, env, base) / "fix.bundle").exists()
+    assert not marker.exists()
+    assert hook_runs_with(env, tmp_path, marker)                            # the setting is live
+
+
+def test_a_template_named_for_git_is_not_copied_into_the_new_repository(tmp_path):
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    template = tmp_path / "template"
+    marker = planted_hook(tmp_path, template / "hooks")
+    env = {**env, "GIT_TEMPLATE_DIR": str(template)}
+    assert (pack(work, env, base) / "fix.bundle").exists()
+    assert not marker.exists()
+    assert hook_runs_with(env, tmp_path, marker)                            # the template is live
+
+
+def test_the_new_repository_starts_with_nothing_copied_into_it(tmp_path):
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    out = pack(work, env, base)
+    clean, = out.parent.glob("clean.*")
+    assert [path for path in clean.glob("hooks/**/*") if path.is_file()] == []
+
+
+def test_only_what_the_step_made_is_handed_on(tmp_path):
+    work, env, base = checked_out(tmp_path)
+    left = tmp_path / "runner" / "out"
+    left.mkdir(parents=True)
+    (left / "fix.bundle").write_text("not this run's\n")
+    (left / "stray.txt").write_text("not this run's\n")
+    assert list(pack(work, env, base).iterdir()) == []
+
+
+def test_a_link_in_place_of_the_folder_is_replaced_by_a_real_folder_and_what_it_pointed_to_is_left_alone(tmp_path):
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "kept.txt").write_text("kept\n")
+    (tmp_path / "runner").mkdir()
+    (tmp_path / "runner" / "out").symlink_to(elsewhere)
+    out = pack(work, env, base)
+    assert out.is_dir() and not out.is_symlink()
+    assert (out / "fix.bundle").exists()
+    assert list(elsewhere.iterdir()) == [elsewhere / "kept.txt"]
+    assert (elsewhere / "kept.txt").read_text() == "kept\n"
 
 
 GIVE_UP = "Give up administrator rights and check the isolation"
