@@ -190,18 +190,22 @@ def test_resume_after_disconnect_during_push(world, tmp_path):
 def test_a_game_half_copied_when_the_device_dropped_goes_on_from_where_it_stopped(world, tmp_path):
     def plug_back_in():
         world.dev.online = True
+    game = b"ch" * 100_000                      # several blocks, so progress is reported before the drop
+    (world.lib_root / "ps2" / "Champions (USA).chd").write_bytes(game)
+    world.refresh()
     h = Harness(world, tmp_path / "run", sleep=plug_back_in)
     h.want("ps2", "Champions (USA)", True)
-    world.dev.fail_after_bytes = 500
+    world.dev.fail_after_bytes = 150_000
     assert h.sync() == "done"
     folder = world.dev_path("ps2", "x").parent
-    assert (folder / "Champions (USA).chd").read_bytes() == b"ch" * 800
+    assert (folder / "Champions (USA).chd").read_bytes() == game
     assert not list(folder.glob("*.part"))
     [push] = h.steps("push")
     assert (push.state, push.message) == ("done", "went on from where it stopped")
     pushes = [e for e in h.events if e.kind == "push"]
     away = next(i for i, e in enumerate(pushes) if e.state == "waiting_device")
     before = max(e.bytes_done for e in pushes[:away])
+    assert before > 0
     assert all(e.bytes_done >= before for e in pushes[away:])
 
 
@@ -231,7 +235,7 @@ def test_a_wrong_half_copy_does_not_use_up_one_of_the_two_tries(h):
     assert h.w.dev_path("ps2", "Champions (USA).chd").read_bytes() == b"ch" * 800
     assert not part.exists()
     [push] = h.steps("push")
-    assert push.state == "done"
+    assert (push.state, push.message) == ("done", "")      # the copy that matched started from the beginning
 
 
 def test_a_paused_sync_goes_on_from_the_half_copied_file_when_it_is_resumed(world, tmp_path):

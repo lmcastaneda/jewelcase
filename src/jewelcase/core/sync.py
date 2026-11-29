@@ -150,6 +150,7 @@ class Runner:
         self._count = 0
         self._bytes_total = 0
         self._bytes_base = 0
+        self._step_done = 0          # bytes of the running step last reported: a wait or a retry keeps the bar there
         self._blocked_games: dict[tuple[str, str], str] = {}     # game -> why its removal stopped
         self._blocked_systems: set[str] = set()
         self._unconverted: set[tuple[str, str]] = set()
@@ -273,7 +274,7 @@ class Runner:
             dev = self.dev_provider()
             if dev is not None and dev.serial == self.serial:
                 return dev
-            self._emit(step, "waiting_device")
+            self._emit(step, "waiting_device", self._step_done)
             self._wait(2)
 
     def _gates(self, dev: Device, step: JobStep) -> None:
@@ -283,12 +284,12 @@ class Runner:
                 info = dev.info()
                 if not (0 <= info.battery < LOW_BATTERY and info.power != "ac"):
                     break
-                self._emit(step, "low_battery", message=f"Battery at {info.battery} %")
+                self._emit(step, "low_battery", self._step_done, message=f"Battery at {info.battery} %")
                 self._wait(30)
             self._battery_checked = now
         if step.kind in _DESTRUCTIVE and self.emulator_packages:
             while dev.foreground_package() in self.emulator_packages:
-                self._emit(step, "waiting_emulator")
+                self._emit(step, "waiting_emulator", self._step_done)
                 self._wait(5)
 
     def _note_failure(self, step: JobStep, message: str = "") -> None:
@@ -302,8 +303,9 @@ class Runner:
             self._unconverted.add((p.get("system"), p.get("stem")))
 
     def _run_step(self, step: JobStep) -> None:
+        self._step_done = 0
         while True:
-            self._emit(step, "running")
+            self._emit(step, "running", self._step_done)
             self._pause_point()
             try:
                 dev = self._device(step)
@@ -311,7 +313,7 @@ class Runner:
                 state, message = getattr(self, "_do_" + step.kind)(dev, step.payload, step)
                 break
             except DeviceGone:
-                self._emit(step, "waiting_device")
+                self._emit(step, "waiting_device", self._step_done)
                 self._wait(2)
             except (DeviceError, UnsafePath, ToolMissing) as e:
                 state, message = "failed", str(e)
@@ -363,6 +365,7 @@ class Runner:
 
     def _transfer_progress(self, step: JobStep):
         def report(done: int) -> None:
+            self._step_done = done
             self._emit(step, "running", done)
             self._pause_point()
         return report
