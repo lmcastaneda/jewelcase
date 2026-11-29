@@ -332,15 +332,18 @@ def build_remove_dialog(parent, name: str, unreadable: str = "", settings: str =
 
 
 class RestoreDialog(hig.MessageDialog):
-    """Which dated version of one save to put back."""
+    """Which dated version of one save to put back. `from_label`: the other handheld the copy comes from."""
 
-    def __init__(self, info, versions, parent=None):
+    def __init__(self, info, versions, parent=None, from_label: str = ""):
         from PySide6.QtWidgets import QListWidget, QListWidgetItem
         noun = "save state" if info.item.kind == "state" else "save"
-        primary = f"Restore the {noun} for {info.title}?" if info.item.shape != "shared" \
-            else f"Restore {info.title}?"
+        where = f" from {from_label}" if from_label else ""
+        primary = f"Restore the {noun} for {info.title}{where}?" if info.item.shape != "shared" \
+            else f"Restore {info.title}{where}?"
         super().__init__(parent, primary,
-                         "The save on the handheld now is backed up first, so this can be undone.")
+                         "The save on this handheld now is backed up first, so this can be undone. A save this "
+                         "handheld does not have yet cannot be taken away again." if from_label
+                         else "The save on the handheld now is backed up first, so this can be undone.")
         self.headline = self.primary
         self.list = QListWidget()
         for v in versions:
@@ -358,6 +361,128 @@ class RestoreDialog(hig.MessageDialog):
     def chosen(self) -> str | None:
         item = self.list.currentItem()
         return item.data(Qt.UserRole) if item else None
+
+
+class RestoreOtherDialog(hig.MessageDialog):
+    """One save, save state or settings file from another handheld's backups: first the handheld, then the item.
+
+    `sets` are the other handhelds' backup sets. A set is read once, when it is chosen (the first one as the
+    dialog opens): `reader(set, ready, failed)` reads it away from the UI thread and then calls
+    `ready(listing)` with `core.saves.SetItem`s, or `failed(text)`.
+    """
+
+    def __init__(self, parent, sets: list, reader):
+        from PySide6.QtWidgets import QAbstractItemView, QComboBox, QWidget
+        super().__init__(parent, "", "One save, save state or settings file is put on this handheld. "
+                                     "What it has now is backed up first.")
+        self._sets, self._reader = list(sets), reader
+        self._read: dict[int, list | str] = {}      # per set: what it holds once read, or why it could not be
+        self._asked: set[int] = set()
+        self.set_box = QComboBox()
+        for s in self._sets:
+            self.set_box.addItem(s.label, s)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Name", "Kind"])
+        self.tree.setUniformRowHeights(True)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.setColumnWidth(1, 130)
+        self.tree.setMinimumHeight(220)
+        holder = QWidget()
+        lay = QVBoxLayout(holder)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(QLabel("Restore from handheld:"))
+        row.addWidget(self.set_box, 1)
+        lay.addLayout(row)
+        lay.addWidget(self.tree, 1)
+        self.set_extra(holder, 1)
+        self.add_button("Cancel", "cancel")
+        self.restore_button = self.add_button("Restore…", "suggested")
+        self.setMinimumWidth(520)
+        self.tree.itemSelectionChanged.connect(self._update)
+        self.tree.itemDoubleClicked.connect(lambda *_: self.restore_button.click())    # does nothing while disabled
+        self.set_box.currentIndexChanged.connect(self._show)
+        self._show(self.set_box.currentIndex())
+
+    def _show(self, index: int) -> None:
+        self.tree.clear()
+        if index >= 0:
+            label, found = self._sets[index].label, self._read.get(index)
+            if found is None:                       # not read yet: a set is read only when it is chosen
+                self.primary.setText(f"Reading the backups of {label}…")
+                if index not in self._asked:
+                    self._asked.add(index)
+                    self._reader(self._sets[index], lambda listing: self._done(index, listing),
+                                 lambda text: self._done(index, text))
+            elif isinstance(found, str):
+                self.primary.setText(found)
+            elif not found:
+                self.primary.setText(f"{label} has no backups to restore")
+            else:
+                self.primary.setText(f"Choose what to restore from {label}")
+                self._fill(found)
+        self._update()
+
+    def _done(self, index: int, result) -> None:
+        self._read[index] = result
+        if self.set_box.currentIndex() == index:
+            self._show(index)
+
+    def _fill(self, listing: list) -> None:
+        bold = QFont(self.font())
+        bold.setBold(True)
+        top = None
+        for s in listing:                           # in the order of the Saves page: by emulator, then by title
+            if top is None or top.data(0, Qt.UserRole) != s.package:
+                top = QTreeWidgetItem([s.label])
+                top.setData(0, Qt.UserRole, s.package)
+                top.setFont(0, bold)
+                self.tree.addTopLevelItem(top)
+                top.setFirstColumnSpanned(True)
+            child = QTreeWidgetItem([s.title, s.kind])
+            child.setData(0, Qt.UserRole, s.item.key)
+            child.setToolTip(0, s.item.key)
+            top.addChild(child)
+        self.tree.expandAll()
+
+    def _all_items(self):
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            yield top
+            for j in range(top.childCount()):
+                yield top.child(j)
+
+    def rows(self) -> list[tuple[str, ...]]:
+        """Every row as text: one field for an emulator, name and kind for an item."""
+        return [(it.text(0),) if it.parent() is None else (it.text(0), it.text(1)) for it in self._all_items()]
+
+    def select(self, ident: str) -> None:
+        """Select an emulator by package or an item by key."""
+        self.tree.clearSelection()
+        for it in self._all_items():
+            if it.data(0, Qt.UserRole) == ident:
+                self.tree.setCurrentItem(it)
+                return
+        self.tree.setCurrentItem(None)
+
+    def chosen(self):
+        """The `core.saves.SetItem` selected, or None (nothing, or an emulator, is selected)."""
+        found = self._read.get(self.set_box.currentIndex())
+        chosen = self.tree.selectedItems()
+        if not isinstance(found, list) or not chosen or chosen[0].parent() is None:
+            return None
+        return next((s for s in found if s.item.key == chosen[0].data(0, Qt.UserRole)), None)
+
+    def chosen_set(self):
+        return self.set_box.currentData()
+
+    def _update(self) -> None:
+        self.restore_button.setEnabled(self.chosen() is not None)
 
 
 def build_restore_all_dialog(parent, name: str, count: int, runs: list, noun: str = "save", sets: list | None = None,

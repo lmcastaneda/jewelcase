@@ -293,7 +293,8 @@ Games can be downloaded again; progress cannot. Jewelcase keeps copies of every 
   *Restore from handheld*, which appears when the library holds more than one set. What is on the
   connected handheld is backed up into its own set first, so **Undo** works. A file that names another
   SD card is pointed at this handheld's card only when that is unambiguous; anything else is skipped and
-  the list says why.
+  the list says why. One save, save state or settings file can come over too: **Restore From Another
+  Handheld…** asks for the handheld, then what to take from it, then which version.
 - **What Undo covers.** The files that were on the handheld before the restore and that the safety
   backup captured. A file the handheld did not have before cannot be taken away again, because nothing
   on the handheld is ever deleted.
@@ -426,5 +427,4 @@ Jewelcase is free software under the [GNU General Public License](LICENSE), vers
 1. More emulators in the catalogue.
 2. Building and publishing the Flatpak under a real app id, with `7z` and `chdman` inside it.
 3. Reading game IDs from CD-type CHDs; converting a multi-disc game the library has as loose discs.
-4. Restoring a single save from another handheld's set in the window (the command line can).
-5. Polish for syncing over Wi-Fi only.
+4. Polish for syncing over Wi-Fi only.

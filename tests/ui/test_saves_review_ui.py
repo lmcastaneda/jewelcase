@@ -67,6 +67,63 @@ def test_opening_restore_all_indexes_no_other_set_on_the_ui_thread(win, tmp_path
     assert threads and all(t is not threading.main_thread() for t in threads)
 
 
+def test_the_chooser_says_it_is_reading_and_reads_another_handheld_away_from_the_ui_thread(win, tmp_path, monkeypatch):
+    make_set(tmp_path / "demo", {CC: b"old"}, registered=False)
+    page = page_of(win)
+    page.refresh()
+    threads = []
+    real = SaveBackup.rebuild_index
+    monkeypatch.setattr(SaveBackup, "rebuild_index",
+                        lambda self: threads.append(threading.current_thread()) or real(self))
+    dlg = page.build_restore_other_dialog()
+    assert dlg.primary.text() == "Reading the backups of RG477V · OLD00001…" and not dlg.restore_button.isEnabled()
+    assert wait_until(lambda: dlg.primary.text() == "Choose what to restore from RG477V · OLD00001")
+    assert threads and all(t is not threading.main_thread() for t in threads)
+
+
+def test_the_chooser_reads_another_handheld_only_when_it_is_chosen_and_only_once(win, tmp_path, monkeypatch):
+    make_set(tmp_path / "demo", {CC: b"old"}, registered=False)
+    make_set(tmp_path / "demo", {CC: b"older"}, serial="OLD00002", registered=False)
+    page = page_of(win)
+    page.refresh()
+    indexed = []
+    real = SaveBackup.rebuild_index
+    monkeypatch.setattr(SaveBackup, "rebuild_index", lambda self: indexed.append(self.serial) or real(self))
+    dlg = page.build_restore_other_dialog()
+    first, second = (dlg.set_box.itemData(i).name for i in range(2))
+    assert wait_until(lambda: dlg.primary.text().startswith("Choose")) and indexed == [first]
+    dlg.set_box.setCurrentIndex(1)
+    assert dlg.primary.text() == f"Reading the backups of {dlg.set_box.itemData(1).label}…"
+    assert wait_until(lambda: dlg.primary.text().startswith("Choose")) and indexed == [first, second]
+    dlg.set_box.setCurrentIndex(0)
+    assert dlg.primary.text().startswith("Choose") and indexed == [first, second]
+
+
+def test_a_set_that_cannot_be_read_is_said_in_the_chooser(win, tmp_path):
+    make_set(tmp_path / "demo", {CC: b"old"}, registered=False)            # its index is built when it is read
+    (tmp_path / "demo" / "library" / "_saves" / OLD / "latest" / "retroarch-saves"
+     / "Chrono Compass (USA).srm").chmod(0)
+    page = page_of(win)
+    page.refresh()
+    dlg = page.build_restore_other_dialog()
+    assert wait_until(lambda: not dlg.primary.text().startswith("Reading"))
+    assert dlg.primary.text() == ("The backups of RG477V · OLD00001 could not be read: Permission denied. "
+                                  "Is the library disk still connected?")
+    assert dlg.rows() == []
+    dlg.select(KEY)
+    assert not dlg.restore_button.isEnabled()
+
+
+def test_a_handheld_with_nothing_backed_up_says_so_in_the_chooser(win, tmp_path):
+    (tmp_path / "demo" / "library" / "_saves" / OLD / "latest").mkdir(parents=True)
+    page = page_of(win)
+    page.refresh()
+    assert not page.restore_other_button.isHidden()
+    dlg = page.build_restore_other_dialog()
+    assert wait_until(lambda: dlg.primary.text() == "RG477V · OLD00001 has no backups to restore")
+    assert dlg.rows() == [] and not dlg.restore_button.isEnabled()
+
+
 def test_the_toast_says_settings_not_save(win):
     c = win.controller
     path = c.session.device._p(RA_CFG)
