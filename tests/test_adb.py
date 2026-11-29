@@ -260,17 +260,20 @@ def test_a_dump_that_cannot_be_read_gives_no_grants():
 
 class FakePopen:
     """Stands in for subprocess.Popen: records argv and the bytes its standard input delivers, read from the
-    file descriptor the way adb would read them, and ends with the given exit code and error text."""
+    file descriptor the way adb would read them, and ends with the given exit code and error text. With
+    `stop_after` it reads only that many bytes and then ends, as adb does when reading its input fails."""
 
-    def __init__(self, rc=0, err=b""):
-        self.calls, self.rc, self.err = [], rc, err
+    def __init__(self, rc=0, err=b"", stop_after=None):
+        self.calls, self.rc, self.err, self.stop_after = [], rc, err, stop_after
 
     def __call__(self, argv, stdin=None, **kw):
         fed = None
         if stdin is not None:
-            chunks = []
-            while block := os.read(stdin.fileno(), 1 << 16):
+            chunks, left = [], self.stop_after
+            while left != 0 and (block := os.read(stdin.fileno(), min(left or 1 << 16, 1 << 16))):
                 chunks.append(block)
+                if left is not None:
+                    left -= len(block)
             fed = b"".join(chunks)
         self.calls.append((argv, fed))
         return _Proc(self.rc, self.err)
@@ -373,3 +376,25 @@ def test_a_streamed_push_the_device_refuses_is_a_device_error_and_a_lost_device_
     with pytest.raises(DeviceGone):
         dev.resume_push(src, "/c/g.chd.part")
     assert not any("rm" in argv[4] for argv, _ in run.calls)     # nothing is removed on an error
+
+
+def test_a_streamed_copy_the_library_disk_cut_short_is_an_error_that_names_the_library_file(tmp_path):
+    src = _source(tmp_path)
+    dev, run, popen = streaming("wifi", NOT_THERE, popen=FakePopen(0, stop_after=4000))
+    seen = []
+    with pytest.raises(DeviceError) as e:
+        dev.resume_push(src, "/c/g.chd.part", progress=seen.append)
+    assert not isinstance(e.value, DeviceGone)
+    assert str(src) in str(e.value) and "4000 of 10000" in str(e.value)
+    assert 10_000 not in seen
+    assert not any("rm" in argv[4] for argv, _ in run.calls)
+
+
+@pytest.mark.parametrize("transport", ["usb", "wifi"])
+def test_a_continued_copy_the_library_disk_cut_short_is_an_error_too(tmp_path, transport):
+    src = _source(tmp_path)
+    dev, _, popen = streaming(transport, (b"3000\n", b"", 0), popen=FakePopen(0, stop_after=3000))
+    with pytest.raises(DeviceError, match="6000 of 10000"):
+        dev.resume_push(src, "/c/g.chd.part")
+    [(argv, fed)] = popen.calls
+    assert argv[4] == "cat >> /c/g.chd.part" and len(fed) == 3000

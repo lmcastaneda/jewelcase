@@ -364,7 +364,15 @@ class AdbDevice(Device):
         with open(local, "rb") as src:          # adb reads the file itself: a game is never held in memory
             src.seek(start)
             self._transfer(["shell", ("cat >> " if start else "cat > ") + q(remote)], progress,
-                           lambda: max(start, self._remote_size(remote)), size, stdin=src)
+                           lambda: max(start, self._remote_size(remote)), None, stdin=src)
+            # adb ends the stream on a read error as if the input had ended, and exits 0. It read
+            # through this same file description, so its position tells how far adb got.
+            read = os.lseek(src.fileno(), 0, os.SEEK_CUR)
+        if read < size:
+            raise DeviceError(f"The library file {local} could not be read to its end "
+                              f"(stopped at {read} of {size} bytes)")
+        if progress:
+            progress(size)
         return start
 
     def pull(self, remote: str, local: Path, progress: Progress | None = None) -> str:
