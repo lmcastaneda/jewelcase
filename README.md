@@ -114,7 +114,9 @@ These are the same rules that were worked out by hand before the app existed.
 - **Play history is kept.** Play counts and times are read from ES-DE and stored on the PC, so they
   survive a game leaving the device.
 - **A sync can be interrupted.** Unplug the handheld to play and plug it back in: the sync waits and
-  carries on. Removals also wait while a game is running on the device. If the device goes away
+  carries on. Over Wi-Fi and on a card, a game that was half copied when the connection dropped goes
+  on from where it stopped. The whole file is still hashed on the device before it gets its real
+  name. Removals also wait while a game is running on the device. If the device goes away
   while the window is closed, the sync pauses; next time a bar offers **Review and Resume…**, which
   shows what is left before doing anything. Resuming proves every library copy again, and respects
   ticks you changed in the meantime.

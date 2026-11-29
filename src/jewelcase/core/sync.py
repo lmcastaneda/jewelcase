@@ -150,6 +150,7 @@ class Runner:
         self._count = 0
         self._bytes_total = 0
         self._bytes_base = 0
+        self._step_done = 0          # bytes of the running step last reported: a wait or a retry keeps the bar there
         self._blocked_games: dict[tuple[str, str], str] = {}     # game -> why its removal stopped
         self._blocked_systems: set[str] = set()
         self._unconverted: set[tuple[str, str]] = set()
@@ -273,7 +274,7 @@ class Runner:
             dev = self.dev_provider()
             if dev is not None and dev.serial == self.serial:
                 return dev
-            self._emit(step, "waiting_device")
+            self._emit(step, "waiting_device", self._step_done)
             self._wait(2)
 
     def _gates(self, dev: Device, step: JobStep) -> None:
@@ -283,12 +284,12 @@ class Runner:
                 info = dev.info()
                 if not (0 <= info.battery < LOW_BATTERY and info.power != "ac"):
                     break
-                self._emit(step, "low_battery", message=f"Battery at {info.battery} %")
+                self._emit(step, "low_battery", self._step_done, message=f"Battery at {info.battery} %")
                 self._wait(30)
             self._battery_checked = now
         if step.kind in _DESTRUCTIVE and self.emulator_packages:
             while dev.foreground_package() in self.emulator_packages:
-                self._emit(step, "waiting_emulator")
+                self._emit(step, "waiting_emulator", self._step_done)
                 self._wait(5)
 
     def _note_failure(self, step: JobStep, message: str = "") -> None:
@@ -302,8 +303,9 @@ class Runner:
             self._unconverted.add((p.get("system"), p.get("stem")))
 
     def _run_step(self, step: JobStep) -> None:
+        self._step_done = 0
         while True:
-            self._emit(step, "running")
+            self._emit(step, "running", self._step_done)
             self._pause_point()
             try:
                 dev = self._device(step)
@@ -311,7 +313,7 @@ class Runner:
                 state, message = getattr(self, "_do_" + step.kind)(dev, step.payload, step)
                 break
             except DeviceGone:
-                self._emit(step, "waiting_device")
+                self._emit(step, "waiting_device", self._step_done)
                 self._wait(2)
             except (DeviceError, UnsafePath, ToolMissing) as e:
                 state, message = "failed", str(e)
@@ -363,6 +365,7 @@ class Runner:
 
     def _transfer_progress(self, step: JobStep):
         def report(done: int) -> None:
+            self._step_done = done
             self._emit(step, "running", done)
             self._pause_point()
         return report
@@ -415,9 +418,10 @@ class Runner:
             return "failed", "a different file with this name is already on the device"
         dev.mkdir(f"{self._root}/{system}")
         part = remote + ".part"
-        for _ in range(2):
+        copies, forgiven = 0, False
+        while copies < 2:
             try:
-                dev.push(self.library.file_path(system, name), part, self._transfer_progress(step))
+                had = dev.resume_push(self.library.file_path(system, name), part, self._transfer_progress(step))
             except DeviceError:
                 dev.remove(part)        # the device is still there: do not leave half a file behind
                 raise
@@ -425,8 +429,12 @@ class Runner:
             if dev.md5(part) == want:
                 dev.rename(part, remote)
                 self._remember_device_hash(dev, system, name, want)
-                return "done", ""
+                return "done", "went on from where it stopped" if had else ""
             dev.remove(part)
+            if had and not forgiven:
+                forgiven = True         # a wrong half file is not a try: the whole file still gets two copies
+            else:
+                copies += 1
         return "failed", "the copy on the device did not match the library file (tried twice)"
 
     def _do_cover(self, dev: Device, p: dict, step: JobStep):
