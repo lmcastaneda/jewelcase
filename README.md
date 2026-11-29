@@ -65,7 +65,8 @@ Fedora, Arch, and openSUSE Leap 15.6 and Tumbleweed (`packaging/check-distros.sh
 freedesktop 26.08 SDK and the AppImage built first; it writes `dist/Jewelcase.flatpak`, and
 `packaging/check-flatpak.sh` starts that bundle in a throwaway installation. The app id is
 `dev.luismcastaneda.Jewelcase`. Inside a Flatpak, settings and data live under `~/.var/app/<id>/`, adb is downloaded into
-the app's data folder, `7z` is inside (7-Zip, built from source) and `chdman` is not yet. Details: `packaging/flatpak/README.md`.
+the app's data folder, and `7z` and `chdman` are inside (7-Zip and MAME's `chdman`, both built from source);
+`dolphin-tool` is not, so there a GameCube or Wii disc is unpacked as it is. Details: `packaging/flatpak/README.md`.
 
 ## First run
 
@@ -420,11 +421,14 @@ Jewelcase is free software under the [GNU General Public License](LICENSE), vers
 - The Flatpak also carries 7-Zip by Igor Pavlov, under the GNU LGPL 2.1 or later; its RAR code is under
   the LGPL with the unRAR licence restriction (it may not be used to develop a RAR-compatible archiver),
   and a few parts (the LZFSE and Zstandard decoders, XXH64) are under BSD licences.
+- The Flatpak also carries `chdman` from MAME 0.289, whose source files and the MAME code it uses are
+  under the BSD 3-Clause licence, built with zlib (zlib licence), Zstandard (BSD or GPL-2.0), libFLAC (Xiph BSD
+  licence), utf8proc (MIT) and the public-domain LZMA SDK; the texts are in `/app/share/licenses/chdman`.
 
 ## Later
 
 1. More emulators in the catalogue.
-2. Building and publishing the Flatpak under a real app id, with `7z` and `chdman` inside it.
+2. Publishing the Flatpak to a store.
 3. Reading game IDs from CD-type CHDs; converting a multi-disc game the library has as loose discs.
 4. Restoring a single save from another handheld's set in the window (the command line can).
 5. Polish for syncing over Wi-Fi only.

@@ -61,3 +61,21 @@ out=$(sevenzip l -ba "$work/made-up.7z" 2>&1) && echo "$out" | grep -q 'made-up\
 out=$(sevenzip x -bd -o"$work/out" "$work/made-up.7z" 2>&1) || fail "7zz: unpacking failed: $(echo "$out" | tail -1)"
 cmp -s "$work/made-up.bin" "$work/out/made-up.bin" || fail "7zz: the unpacked file differs from the one packed"
 pass "7zz: packed, listed and unpacked a made-up file, same bytes back"
+
+# chdman is built into the app too (packaging/flatpak/chdman.json). The app makes DVD images into CHDs
+# with createdvd, checks them with verify and reads game IDs back with extractdvd: those three run here
+# on a made-up image of random bytes, whole 2048-byte sectors, and the bytes must come back the same.
+chdman() { flatpak run --command=chdman "$APP_ID" "$@"; }
+work="$HOME/chdman"
+mkdir -p "$work"
+head -c 1048576 /dev/urandom > "$work/made-up.iso"
+out=$(chdman help 2>&1)
+echo "$out" | grep -q 'createdvd' || fail "chdman: not found on the PATH inside the sandbox: $(echo "$out" | tail -1)"
+pass "chdman: $(echo "$out" | grep -m1 -i 'chd')"
+out=$(chdman createdvd -i "$work/made-up.iso" -o "$work/made-up.chd" 2>&1) \
+  || fail "chdman: createdvd failed: $(echo "$out" | tail -1)"
+out=$(chdman verify -i "$work/made-up.chd" 2>&1) || fail "chdman: verify failed: $(echo "$out" | tail -1)"
+out=$(chdman extractdvd -i "$work/made-up.chd" -o "$work/out.iso" 2>&1) \
+  || fail "chdman: extractdvd failed: $(echo "$out" | tail -1)"
+cmp -s "$work/made-up.iso" "$work/out.iso" || fail "chdman: the extracted image differs from made-up.iso"
+pass "chdman: made a CHD of a made-up image with createdvd, verify passed, extractdvd gave the same bytes back"

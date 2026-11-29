@@ -27,8 +27,10 @@ flatpak info "org.freedesktop.Platform//$RUNTIME_VERSION" >/dev/null 2>&1 || {
 [ -f "$APPIMAGE" ] || { echo "Build the AppImage first: packaging/build-appimage.sh"; exit 2; }
 
 mkdir -p "$ROOT/dist"
-# --force-clean empties .flatpak-build/build; --disable-rofiles-fuse avoids needing FUSE.
-flatpak-builder --force-clean --disable-rofiles-fuse --disable-cache \
+# --force-clean empties .flatpak-build/build; --disable-rofiles-fuse avoids needing FUSE. Modules are cached
+# in .flatpak-build/state by the checksum of their manifest entry and sources, so 7-Zip and chdman are built
+# once, while a changed AppImage changes the jewelcase module's checksum and is installed again.
+flatpak-builder --force-clean --disable-rofiles-fuse \
     --repo="$BUILD/repo" --state-dir="$BUILD/state" "$BUILD/build" "$MANIFEST"
 flatpak build-bundle "$BUILD/repo" "$ROOT/dist/Jewelcase.flatpak" "$APP_ID"
 ls -lh "$ROOT/dist/Jewelcase.flatpak"
