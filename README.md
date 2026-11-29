@@ -57,6 +57,7 @@ adds Jewelcase to the applications menu. It writes `~/.local/share/applications/
 shows broken, and it repairs both.
 
 On the handheld, switch on **USB debugging** (Developer options) and tap **Allow** when it asks.
+The handheld needs Android 7 or later: older versions do not tell adb whether a command on the handheld worked.
 
 The AppImage is built on Ubuntu 22.04 and checked on Ubuntu 22.04 and 24.04, Debian 12 and 13,
 Fedora, Arch, and openSUSE Leap 15.6 and Tumbleweed (`packaging/check-distros.sh`).
