@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -591,8 +592,10 @@ def test_every_job_with_claudes_token_starts_from_an_event_that_runs_on_main():
             assert set(doc["on"]) <= on_main, f"{file} listens to {sorted(set(doc['on']) - on_main)}"
 
 
-def test_a_job_where_claude_reads_strangers_text_can_write_nothing_but_issue_labels_and_comments():
-    """Triage, the fix writer and the reviewer all read text anyone can write."""
+def test_a_job_where_claude_reads_strangers_text_can_write_nothing_but_issue_labels_and_comments_unless_only_the_owner_starts_it():
+    """Triage, the fix writer and the reviewer all read text anyone can write. The maintainer's @claude
+    writes more, and the issue it reads may be a stranger's too, but only the owner starts it (the
+    claude.yml tests further down)."""
     for file, name in (("triage.yml", "triage"), ("fix.yml", "write"), ("gate.yml", "review")):
         job = workflow(file)["jobs"][name]
         writes = {k for k, v in job["permissions"].items() if v == "write"}
@@ -945,17 +948,101 @@ def test_nothing_is_reported_for_something_that_is_not_a_commit(tmp_path):
     assert report(tmp_path, "success", sha="main; echo") == ""
 
 
-def test_only_these_jobs_may_write_to_the_repository_and_none_of_them_runs_a_strangers_text_through_claude():
-    writers = {f"{file}:{name}" for file, name, job, _ in all_jobs() if job["permissions"].get("contents") == "write"}
-    assert writers == {"fix.yml:open", "gate.yml:merge", "release.yml:publish", "release.yml:propose",
-                       "claude.yml:claude"}
+def test_only_these_jobs_may_write_to_the_repository_and_only_the_one_the_owner_starts_runs_claude():
+    writers = {f"{file}:{name}": job for file, name, job, _ in all_jobs()
+               if job["permissions"].get("contents") == "write"}
+    assert set(writers) == {"fix.yml:open", "gate.yml:merge", "release.yml:publish", "release.yml:propose",
+                            "claude.yml:claude"}
+    assert {key for key, job in writers.items() if claude_steps(job)} == {"claude.yml:claude"}
 
 
-def test_the_maintainers_claude_answers_only_people_who_belong_to_the_repository():
+def test_the_maintainers_claude_starts_only_from_the_owners_comment():
     job = workflow("claude.yml")["jobs"]["claude"]
-    assert set(workflow("claude.yml")["on"]) == {"issue_comment"}
-    for who in ("OWNER", "MEMBER", "COLLABORATOR"):
-        assert who in job["if"]
+    assert workflow("claude.yml")["on"] == {"issue_comment": {"types": ["created"]}}
+    assert job["if"] == ("contains(github.event.comment.body, '@claude') && "
+                         "github.event.comment.author_association == 'OWNER'")
+
+
+def test_the_maintainers_claude_reads_only_the_owners_comments_in_the_thread():
+    """The issue's own text still reaches it; the comments of everyone else do not. The action builds the
+    prompt from the issue or pull request and the owner's comments; no tool may fetch a thread itself,
+    since `gh issue view --comments` and its kind print everyone's comments on any issue."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert step["with"]["include_comments_by_actor"] == "${{ github.repository_owner }}"
+    reaches_github = [t for t in allowed_tools(step)
+                      if t.startswith(("Bash(gh", "Bash(curl", "Bash(wget", "WebFetch", "mcp__github"))]
+    assert reaches_github == []
+
+
+def test_the_maintainers_claude_can_edit_commit_and_push_one_branch_but_runs_no_code():
+    """The action itself adds what it needs to commit, push and update its comment (src/modes/tag/index.ts
+    at the pinned commit). It pushes only the branch it was set up on: a new one on an issue, the pull
+    request's own branch on an open pull request (src/github/operations/branch.ts, scripts/git-push.sh).
+    With the environment scrubbed Claude Code runs in default mode whatever mode it is given, so its
+    edits come from one rule scoped to the checkout. An Edit rule covers every tool that changes a file,
+    Write included; Claude Code matches no Write rule at all. A bare Edit would let it write anywhere on
+    the runner."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert set(allowed_tools(step)) == {"Read", "Grep", "Glob", "Edit(./**)"}
+    assert re.findall(r"--permission-mode (\S+)", step["with"]["claude_args"]) == ["default"]
+
+
+def test_the_maintainers_claude_may_not_write_a_workflow_file_its_push_would_be_refused_for():
+    """The workflows' token can push no workflow file, and GitHub then refuses the whole push. The Edit
+    rule refuses Write too."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert "Edit(./.github/workflows/**)" in disallowed_tools(step)
+    assert not any(t.startswith("Write(") for t in allowed_tools(step) + disallowed_tools(step))
+
+
+def test_nothing_else_on_the_maintainers_claude_step_widens_what_it_may_do():
+    """The action takes the last permission mode it is given and adds up every tool list, however it is
+    spelled, and some of its inputs open it to strangers or to forks; any other switch (--settings,
+    --add-dir, --mcp-config) widens it too."""
+    step, = claude_steps(workflow("claude.yml")["jobs"]["claude"])
+    assert set(step) == {"uses", "with"}, "a step's own env would win over the job's scrub"
+    assert set(step["with"]) == {"claude_code_oauth_token", "github_token", "include_comments_by_actor",
+                                 "claude_args"}
+    words = shlex.split(step["with"]["claude_args"])
+    assert words[::2] == ["--permission-mode", "--allowedTools", "--disallowedTools"]
+    assert not any(w.startswith("-") for w in words[1::2])
+
+
+def test_the_maintainers_claude_works_on_the_workflows_own_token_in_a_scrubbed_environment():
+    """That token can never change a workflow file and its pushes start no workflow. With no id token the
+    action cannot fetch the Claude GitHub App's token either."""
+    job = workflow("claude.yml")["jobs"]["claude"]
+    assert job["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
+    step, = claude_steps(job)
+    assert step["with"]["github_token"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert job["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
+    for rule in ("Read(//proc/**)", "Bash(gh * --jq*)", "Bash(gh * -q*)", "Bash(gh * --template*)",
+                 "Bash(gh * -t*)"):
+        assert rule in step["with"]["claude_args"], rule
+    for s in steps(job):
+        if "actions/checkout" in s.get("uses", ""):
+            assert (s.get("with") or {}).get("persist-credentials") is False
+
+
+def test_a_job_that_scrubs_claudes_environment_has_bubblewrap_working_before_claude_starts():
+    """With the scrub on, Claude Code refuses to start without bubblewrap, and the runner image has none.
+    The action installs it only with allowed_non_write_users; any other scrubbed job installs it itself,
+    lets it make namespaces (Ubuntu 24.04 forbids that by default) and stops if it still cannot."""
+    checked = set()
+    for file, name, job, _ in all_jobs():
+        for step in claude_steps(job):
+            if ((job.get("env") or {}).get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB") != "1"
+                    or step["with"].get("allowed_non_write_users")):
+                continue
+            checked.add(f"{file}:{name}")
+            before = steps(job)[:steps(job).index(step)]
+            script = "\n".join(s.get("run", "") for s in before)
+            assert re.search(r"apt-get install .*\bbubblewrap\b", script), f"{file}:{name}"
+            assert "sysctl -w kernel.apparmor_restrict_unprivileged_userns=0" in script, f"{file}:{name}"
+            assert re.search(r"^\s*bwrap [^|;&#]*--unshare-pid[^|;&#]*$", script, re.M), \
+                f"{file}:{name} never tries it, or goes on when it fails"
+            assert not any(s.get("continue-on-error") for s in before), f"{file}:{name}"
+    assert "claude.yml:claude" in checked
 
 
 def test_a_release_starts_when_the_version_on_main_changes_or_when_the_maintainer_starts_it():
