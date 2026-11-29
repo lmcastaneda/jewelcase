@@ -126,6 +126,19 @@ def test_an_earlier_backup_of_the_other_handheld(run):
     assert run.read(CC) == b"old v2"
 
 
+def test_the_versions_of_a_save_in_another_handhelds_set_are_listed_newest_first(run):
+    run("saves", "backup")
+    first, _ = make_set(run.demo, {"/" + CC: (b"old v1", b"old v2, longer")}, runs=2)
+    latest = run.demo / "library" / "_saves" / OLD / "latest" / "retroarch-saves" / "Chrono Compass (USA).srm"
+    os.utime(latest, (latest.stat().st_atime + 120, latest.stat().st_mtime + 120))     # the runs were minutes apart
+    s = session(run)
+    found = saves.versions(s, KEY, saves.other_set(s, OLD))
+    assert [v.run for v in found][1:] == [first] and found[0].run > first
+    assert [v.current for v in found] == [True, False]
+    assert [v.size for v in found] == [len(b"old v2, longer"), len(b"old v1")]
+    assert len(saves.versions(s, KEY)) == 1                    # this handheld's own save keeps its own versions
+
+
 def test_one_emulator_from_the_other_handheld(run):
     run("saves", "backup")
     card = "sdcard/Android/data/com.armsx2/files/memcards/mcd001.ps2"

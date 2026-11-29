@@ -768,16 +768,17 @@ class Controller(QObject):
             return False
         return True
 
-    def restore_saves(self, keys: list[str], at: str | None = None, from_set=None) -> None:
+    def restore_saves(self, keys: list[str], at: str | None = None, from_set=None, title: str = "") -> None:
         """Put saves back (as of run `at`, or their newest copies). The toast offers Undo.
 
-        `from_set`: a backup set of another handheld to take the copies from.
+        `from_set`: a backup set of another handheld to take the copies from. `title`: the name the toast
+        gives one item (by default the one the Saves page shows).
         """
         from ..core import saves
-        if not keys or not self._can_restore(lambda: self.restore_saves(keys, at, from_set)):
+        if not keys or not self._can_restore(lambda: self.restore_saves(keys, at, from_set, title)):
             return
-        title = next((i.title for e in self.saves_overview() for i in e.items if i.item.key == keys[0]),
-                     keys[0].split("/", 1)[-1])
+        title = title or next((i.title for e in self.saves_overview() for i in e.items if i.item.key == keys[0]),
+                              keys[0].split("/", 1)[-1])
         self._restore(lambda: saves.restore(self.session, keys, at, from_set), len(keys),
                       title if len(keys) == 1 else "")
 

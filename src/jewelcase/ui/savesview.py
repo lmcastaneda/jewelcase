@@ -29,6 +29,11 @@ def backup_line(session) -> str:
     return f"{text} · {plural(skipped, 'file')} could not be copied" if skipped else text
 
 
+def _unreadable(error: Exception) -> str:
+    """Why another handheld's backups could not be read, in a sentence."""
+    return str(error) if isinstance(error, saves.SavesError) else "The backups of this handheld could not be read."
+
+
 class SavesView(QWidget):
     """Saves, save states and settings per emulator: which are protected, their versions, and putting them back."""
 
@@ -58,13 +63,16 @@ class SavesView(QWidget):
             self.tree.setColumnWidth(col, width)
         self.tree.itemSelectionChanged.connect(self._update_buttons)
         self.tree.itemDoubleClicked.connect(lambda *_: self._restore_clicked())
+        self.restore_other_button = QPushButton("Restore From Another Handheld…")
         self.restore_button = QPushButton("Restore…")
         self.restore_all_button = QPushButton("Restore All…")
+        self.restore_other_button.clicked.connect(self._restore_other_clicked)
         self.restore_button.clicked.connect(self._restore_clicked)
         self.restore_all_button.clicked.connect(self._restore_all_clicked)
         buttons = QHBoxLayout()
         buttons.setSpacing(6)
         buttons.addStretch(1)
+        buttons.addWidget(self.restore_other_button)
         buttons.addWidget(self.restore_button)
         buttons.addWidget(self.restore_all_button)
         lay = QVBoxLayout(self)
@@ -186,23 +194,45 @@ class SavesView(QWidget):
         self.backup_button.setEnabled(idle)
         self.restore_button.setEnabled(idle and self.selected()[0] == "item")
         self.restore_all_button.setEnabled(idle and (self.restore_all_target()[2] > 0 or self._others))
+        self.restore_other_button.setVisible(self._others)
+        self.restore_other_button.setEnabled(idle)
 
     # ------------------------------------------------------------ restoring
     def _info(self, key: str):
         return next((i for e in self._overview for i in e.items if i.item.key == key), None)
 
-    def build_restore_dialog(self, key: str):
-        from . import dialogs
-        return dialogs.RestoreDialog(self._info(key), saves.versions(self.controller.session, key), self)
+    def _known(self) -> dict:
+        """This handheld's items as the list shows them, by key."""
+        return {i.item.key: i for e in self._overview for i in e.items}
 
-    def restore_item(self, key: str) -> None:
+    def build_restore_dialog(self, key: str, from_set=None):
+        """Which version of one item to put back; its Restore button puts it back. `from_set`: another
+        handheld's set the copy comes from, already read (see `build_restore_other_dialog`)."""
+        from . import dialogs
+        session = self.controller.session
+        if from_set is None:
+            info, title, label = self._info(key), "", ""
+        else:
+            info = next((i for i in saves.set_listing(session, saves.set_items(session, from_set), self._known())
+                         if i.item.key == key), None)
+            if info is None:
+                raise saves.SavesError(f"No such save: {key}")
+            title, label = info.title, from_set.label
+        dlg = dialogs.RestoreDialog(info, saves.versions(session, key, from_set), self, label)
+        dlg.accepted.connect(lambda: dlg.chosen() and self.controller.restore_saves(
+            [key], at=dlg.chosen(), from_set=from_set, title=title))
+        return dlg
+
+    def restore_item(self, key: str, from_set=None) -> None:
         """Ask which version, then restore it."""
-        if self._info(key) is None:
+        if from_set is None and self._info(key) is None:
             return
-        dlg = self.build_restore_dialog(key)
-        dlg.exec()
-        if dlg.clicked_role == "suggested" and dlg.chosen():
-            self.controller.restore_saves([key], at=dlg.chosen())
+        try:
+            dlg = self.build_restore_dialog(key, from_set)
+        except saves.SavesError as e:           # another handheld's set went away since it was read
+            self.controller.toast.emit(str(e), None, None)
+            return
+        dlg.open()
 
     def restore_selected(self, at: str | None = None) -> None:
         kind, key = self.selected()
@@ -213,6 +243,34 @@ class SavesView(QWidget):
         kind, key = self.selected()
         if kind == "item" and self.restore_button.isEnabled():
             self.restore_item(key)
+
+    def build_restore_other_dialog(self):
+        """The chooser of one item from another handheld's backups, not shown yet. The first handheld in it
+        is read now, away from the UI thread: asking for the chooser is asking for that."""
+        from . import dialogs
+        session = self.controller.session
+        known = self._known()
+
+        def read(bset, ready, failed) -> None:
+            run_async(lambda: saves.set_listing(session, saves.read_set(session, bset).items, known), ready,
+                      lambda e: failed(_unreadable(e)))
+        dlg = dialogs.RestoreOtherDialog(self, [s for s in saves.backup_sets(session) if not s.own], read)
+
+        def chosen() -> None:
+            picked = dlg.chosen()
+            if picked is not None:
+                self.restore_item(picked.item.key, dlg.chosen_set())
+        dlg.accepted.connect(chosen)
+        return dlg
+
+    def _restore_other_clicked(self) -> None:
+        if not self.restore_other_button.isEnabled():
+            return
+        dlg = self.build_restore_other_dialog()
+        if dlg.set_box.count():
+            dlg.open()
+        else:                                   # the other handheld's backups went away since the page looked
+            self.refresh()
 
     def _restore_all_clicked(self) -> None:
         from . import dialogs
@@ -237,9 +295,7 @@ class SavesView(QWidget):
                 by_id = {s.id: s for s in saves.sources(session)}
                 mine = [i for i in contents.items if package is None or by_id[i.source].package == package]
                 return len(mine), contents.runs, saves.restore_noun(session, [i.key for i in mine])
-            run_async(work, lambda r: ready(*r),
-                      lambda e: failed(str(e) if isinstance(e, saves.SavesError)
-                                       else "The backups of this handheld could not be read."))
+            run_async(work, lambda r: ready(*r), lambda e: failed(_unreadable(e)))
         go, at, from_set = dialogs.confirm_restore_all(self, name, count, saves.backup_runs(session), noun, sets, read)
         if go:
             self.controller.restore_all_saves(package, at, from_set)

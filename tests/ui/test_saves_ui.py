@@ -591,6 +591,124 @@ def test_restore_all_from_another_handheld_in_the_window(win, tmp_path):
     assert wait_until(lambda: c.session.device.read_bytes(CC) == own_save and not c.saves_busy)
 
 
+def read_chooser(page):
+    """The chooser of another handheld's backups, once the first handheld in it has been read."""
+    dlg = page.build_restore_other_dialog()
+    assert wait_until(lambda: not dlg.primary.text().startswith("Reading"))
+    return dlg
+
+
+def modal_restore_dialog():
+    from PySide6.QtWidgets import QApplication
+    assert wait_until(lambda: isinstance(QApplication.activeModalWidget(), dialogs.RestoreDialog))
+    return QApplication.activeModalWidget()
+
+
+def test_the_saves_page_offers_another_handheld_only_when_the_library_holds_its_backups(win, tmp_path):
+    from test_savesets import make_set
+    page = page_of(win)
+    assert page.restore_other_button.isHidden()
+    make_set(tmp_path / "demo", {CC: b"old"})
+    page.refresh()
+    page.select("")                                         # no row needs to be chosen
+    button = page.restore_other_button
+    assert not button.isHidden() and button.isEnabled() and button.text() == "Restore From Another Handheld…"
+    assert button.x() < page.restore_button.x()
+    win.controller.session.library.root = win.controller.session.library.root / "missing"
+    page.refresh()
+    assert button.isHidden()
+
+
+def test_the_chooser_lists_what_another_handheld_backed_up_under_each_emulator(win, tmp_path):
+    from test_savesets import make_set
+    page = page_of(win)
+    make_set(tmp_path / "demo", {CC: b"old save", CARD: b"old card"})
+    page.refresh()
+    dlg = read_chooser(page)
+    assert [dlg.set_box.itemText(i) for i in range(dlg.set_box.count())] == ["RG477V · OLD00001"]
+    assert dlg.primary.text() == "Choose what to restore from RG477V · OLD00001"
+    assert dlg.secondary.text() == ("One save, save state or settings file is put on this handheld. "
+                                    "What it has now is backed up first.")
+    assert dlg.rows() == [("ARMSX2",), ("mcd001.ps2", "Memory Card"), ("RetroArch",), ("Chrono Compass", "Save")]
+    assert [b.text() for b in dlg.buttons_in_order()] == ["Cancel", "Restore…"]
+    assert dlg.restore_button.objectName() == "suggested"
+    assert not dlg.restore_button.isEnabled()
+    dlg.select("com.armsx2")
+    assert not dlg.restore_button.isEnabled()
+    dlg.select(KEY)
+    assert dlg.restore_button.isEnabled()
+
+
+def test_one_save_from_another_handheld_is_restored_and_undo_brings_back_what_was_there(win, tmp_path):
+    from test_savesets import make_set
+    c = win.controller
+    page = page_of(win)
+    dev = c.session.device
+    own_save, own_card = dev.read_bytes(CC), dev.read_bytes(CARD)
+    make_set(tmp_path / "demo", {CC: b"progress from the old handheld", CARD: b"old card"})
+    page.refresh()
+    dlg = read_chooser(page)
+    dlg.select(KEY)
+    dlg.restore_button.click()
+    modal_restore_dialog().restore_button.click()
+    assert wait_until(lambda: win.toast.label.text() == "Save restored for Chrono Compass" and not c.saves_busy)
+    assert dev.read_bytes(CC) == b"progress from the old handheld" and dev.read_bytes(CARD) == own_card
+    assert win.toast.action_button.text() == "Undo" and win.toast.action_button.isVisible()
+    win.toast.action_button.click()
+    assert wait_until(lambda: dev.read_bytes(CC) == own_save and not c.saves_busy)
+
+
+def test_an_earlier_version_of_a_save_from_another_handheld_can_be_chosen(win, tmp_path):
+    from test_savesets import OLD, make_set
+    c = win.controller
+    page = page_of(win)
+    make_set(tmp_path / "demo", {CC: (b"old v1", b"old v2")}, runs=2)
+    latest = tmp_path / "demo" / "library" / "_saves" / OLD / "latest" / "retroarch-saves" / "Chrono Compass (USA).srm"
+    os.utime(latest, (latest.stat().st_atime + 120, latest.stat().st_mtime + 120))     # the runs were minutes apart
+    page.refresh()
+    dlg = read_chooser(page)
+    restore = page.build_restore_dialog(KEY, dlg.set_box.currentData())
+    assert restore.list.count() == 2 and restore.list.item(0).text().endswith(" · newest copy")
+    assert "newest copy" not in restore.list.item(1).text()
+    restore.list.setCurrentRow(1)
+    restore.restore_button.click()
+    assert wait_until(lambda: c.session.device.read_bytes(CC) == b"old v1" and not c.saves_busy)
+
+
+def test_a_save_this_handheld_never_had_comes_over_and_the_toast_offers_no_undo(win, tmp_path):
+    from test_savesets import make_set
+    c = win.controller
+    page = page_of(win)
+    only_there = "/sdcard/RetroArch/saves/Only There (USA).srm"
+    make_set(tmp_path / "demo", {only_there: b"only on the old handheld"})
+    page.refresh()
+    dlg = read_chooser(page)
+    assert ("Only There (USA)", "Save") in dlg.rows()
+    dlg.select("retroarch-saves/Only There (USA)")
+    dlg.restore_button.click()
+    modal_restore_dialog().restore_button.click()
+    assert wait_until(lambda: win.toast.label.text() == "Save restored for Only There (USA)" and not c.saves_busy)
+    assert c.session.device.read_bytes(only_there) == b"only on the old handheld"
+    assert not win.toast.action_button.isVisible()
+
+
+def test_the_restore_dialog_names_the_handheld_the_copy_comes_from(win, tmp_path):
+    from test_savesets import CFG_KEY, make_set
+    page = page_of(win)
+    make_set(tmp_path / "demo", {CC: b"old", RA_CFG: b"video_vsync = true"})
+    page.refresh()
+    other = read_chooser(page).set_box.currentData()
+    dlg = page.build_restore_dialog(KEY, other)
+    assert dlg.headline.text() == "Restore the save for Chrono Compass from RG477V · OLD00001?"
+    assert dlg.secondary.text() == ("The save on this handheld now is backed up first, so this can be undone. "
+                                    "A save this handheld does not have yet cannot be taken away again.")
+    assert [b.text() for b in dlg.buttons_in_order()] == ["Cancel", "Restore"]
+    assert page.build_restore_dialog(CFG_KEY, other).headline.text() == "Restore retroarch.cfg from RG477V · OLD00001?"
+    own = page.build_restore_dialog(KEY)
+    assert own.headline.text() == "Restore the save for Chrono Compass?"
+    assert own.secondary.text() == "The save on the handheld now is backed up first, so this can be undone."
+
+
 # ---------------------------------------------------------------- saves named by a game ID
 def test_an_id_named_save_state_is_linked_to_its_game_once_the_page_has_read_the_id(tmp_path, qapp):
     from jewelcase.core.demo import make_demo

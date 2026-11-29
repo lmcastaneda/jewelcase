@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -77,6 +77,11 @@ def sources(session) -> list[Source]:
     return load_sources(user_sources(session))
 
 
+def _noun(src: Source) -> str:
+    """What a source's items are, as the Saves page lists them: "Save", "Save State", "Memory Card", "Settings"."""
+    return src.noun or NOUNS.get(src.kind, "Save")
+
+
 def _engine(session, dev: Device | None) -> SaveBackup:
     return SaveBackup(dev, session.store, session.saves_root, session.serial)
 
@@ -140,7 +145,7 @@ def overview(session, rows=None) -> list[EmulatorSaves]:
                 title = titles.get(item.key) or (f"{item.title} — {item.linked}" if item.linked
                                                  else clean_title(item.title) if item.game else item.title)
                 infos.append(ItemInfo(
-                    item, title, src.noun or NOUNS.get(src.kind, "Save"),
+                    item, title, _noun(src),
                     datetime.strptime(max(files[rel].run for rel in item.files), STAMP), len(stamps),
                     sum(files[rel].size or 0 for rel in item.files), all(files[rel].gone for rel in item.files)))
         def seen(kind_is_settings: bool, key: str) -> int:
@@ -267,8 +272,16 @@ def find_items(session, system: str, stem: str, rows=None, read: bool = True) ->
             if i.item.game == (system, stem) or (system, stem) in i.item.games]
 
 
-def versions(session, key: str):
-    return saverestore.versions(_engine(session, None), _items(session, [key])[0])
+def versions(session, key: str, from_set: BackupSet | None = None):
+    """The versions of one item, newest first. `from_set`: of another handheld's copy instead, from that
+    set's index (built when the set was read: see `read_set`)."""
+    if from_set is None or from_set.own:
+        return saverestore.versions(_engine(session, None), _items(session, [key])[0])
+    item = _items(session, [key], from_set)[0]
+    try:
+        return saverestore.versions(savesets.engine(from_set, None, session.store), item)
+    except OSError as e:
+        raise _set_unreadable(from_set, e) from None
 
 
 def backup_runs(session, from_set: BackupSet | None = None) -> list:
@@ -344,6 +357,36 @@ def read_set(session, bset: BackupSet) -> SetContents:
     (hashing every file when this PC never saw it): call it away from the UI thread, for a set that was
     chosen. Raises SavesError with a sentence when the set cannot be read."""
     return SetContents(set_items(session, bset), backup_runs(session, bset))
+
+
+@dataclass(frozen=True)
+class SetItem:
+    """One item of another handheld's set, as the window lists it."""
+    item: Item
+    title: str
+    kind: str                       # "Save" | "Save State" | "Memory Card" | "Settings"
+    package: str
+    label: str                      # the emulator's
+
+
+def set_listing(session, items: list[Item], known: dict | None = None) -> list[SetItem]:
+    """Another handheld's items in the order of the Saves page: by emulator, then by title.
+
+    `known`: this handheld's own items (`ItemInfo`) by key. An item it has too is listed as its list shows
+    it: that title, and a save that belongs to a game says so. Any other item keeps its own title.
+    """
+    by_id = {s.id: s for s in sources(session)}
+    known = known or {}
+    out = []
+    for i in items:
+        if i.source not in by_id:
+            continue
+        mine = known.get(i.key)
+        if mine is not None:        # the set was grouped without the library's games, so it cannot tell
+            i = replace(i, shape=mine.item.shape, game=mine.item.game, games=mine.item.games)
+        src = by_id[i.source]
+        out.append(SetItem(i, mine.title if mine else i.title, _noun(src), src.package, src.label))
+    return sorted(out, key=lambda s: (s.label.lower(), s.package, s.title.lower(), s.kind))
 
 
 # ---------------------------------------------------------------- backing up
@@ -524,7 +567,7 @@ def restore_noun(session, keys) -> str:
 def kind_word(session, key: str) -> str:
     """What one item is, in a sentence: "Save", "Save state", "Memory card", "Settings"."""
     src = next((s for s in sources(session) if s.id == key.split("/", 1)[0]), None)
-    return (src.noun or NOUNS.get(src.kind, "Save")).capitalize() if src else "Save"
+    return _noun(src).capitalize() if src else "Save"
 
 
 def _restore_out(session, args, out, result: RestoreResult) -> int:
