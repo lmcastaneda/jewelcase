@@ -317,9 +317,10 @@ class AdbDevice(Device):
         out = self._sh("stat -c %s " + q(path), timeout=20, check=False).strip()
         return int(out) if out.isdigit() else 0
 
-    def _transfer(self, args: list[str], progress: Progress | None, measure, final: int | None) -> None:
+    def _transfer(self, args: list[str], progress: Progress | None, measure, final: int | None,
+                  stdin=None) -> None:
         proc = self._popen([self.adb, "-s", self.target.serial, *args],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                           stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
             while True:
                 try:
@@ -347,6 +348,24 @@ class AdbDevice(Device):
     def push(self, local: Path, remote: str, progress: Progress | None = None) -> None:
         self._transfer(["push", str(local), remote], progress,
                        lambda: self._remote_size(remote), Path(local).stat().st_size)
+
+    def resume_push(self, local: Path, remote: str, progress: Progress | None = None) -> int:
+        # adbd removes a file whose push was cut off, so there is never anything to go on from. What
+        # `cat` was given on standard input stays when the connection goes. Over USB a copy from the
+        # beginning keeps adb push, whose speed is known.
+        size = Path(local).stat().st_size
+        there = self._remote_size(remote)
+        start = there if there <= size else 0
+        if progress:
+            progress(start)
+        if start == 0 and self.target.transport == "usb":
+            self.push(local, remote, progress)
+            return 0
+        with open(local, "rb") as src:          # adb reads the file itself: a game is never held in memory
+            src.seek(start)
+            self._transfer(["shell", ("cat >> " if start else "cat > ") + q(remote)], progress,
+                           lambda: max(start, self._remote_size(remote)), size, stdin=src)
+        return start
 
     def pull(self, remote: str, local: Path, progress: Progress | None = None) -> str:
         local = Path(local)

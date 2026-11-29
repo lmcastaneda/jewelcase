@@ -112,3 +112,83 @@ def test_fake_packages(dev, tmp_path):
     dev.install_error = "INSTALL_FAILED_UPDATE_INCOMPATIBLE"
     with pytest.raises(DeviceError, match="INCOMPATIBLE"):
         dev.install(apk)
+
+
+def _source(tmp_path, size=10_000):
+    src = tmp_path / "big.bin"
+    src.write_bytes((bytes(range(256)) * (size // 256 + 1))[:size])
+    return src
+
+
+def test_a_resumed_push_sends_only_what_is_missing(dev, tmp_path):
+    src = _source(tmp_path)
+    dev.fail_after_bytes = 3000
+    with pytest.raises(DeviceGone):
+        dev.push(src, "/card/big.bin.part")
+    dev.online = True
+    seen = []
+    assert dev.resume_push(src, "/card/big.bin.part", progress=seen.append) == 3000
+    assert dev.read_bytes("/card/big.bin.part") == src.read_bytes()
+    assert seen and min(seen) >= 3000 and seen[-1] == 10_000
+
+
+def test_a_resumed_push_never_looks_at_what_is_already_there(dev, tmp_path):
+    src = _source(tmp_path)
+    dev.write_bytes("/card/big.bin.part", b"?" * 3000)
+    assert dev.resume_push(src, "/card/big.bin.part") == 3000
+    assert dev.read_bytes("/card/big.bin.part") == b"?" * 3000 + src.read_bytes()[3000:]
+
+
+def test_resuming_with_nothing_there_copies_from_the_beginning(dev, tmp_path):
+    src = _source(tmp_path)
+    seen = []
+    assert dev.resume_push(src, "/card/big.bin.part", progress=seen.append) == 0
+    assert dev.read_bytes("/card/big.bin.part") == src.read_bytes()
+    assert seen[-1] == 10_000
+
+
+def test_resuming_a_file_that_is_already_whole_sends_nothing(dev, tmp_path):
+    src = _source(tmp_path)
+    dev.push(src, "/card/big.bin.part")
+    dev.fail_after_bytes = 0                 # any byte sent would lose the device
+    seen = []
+    assert dev.resume_push(src, "/card/big.bin.part", progress=seen.append) == 10_000
+    assert dev.read_bytes("/card/big.bin.part") == src.read_bytes() and seen == [10_000]
+
+
+def test_resuming_onto_a_longer_file_starts_over(dev, tmp_path):
+    src = _source(tmp_path)
+    dev.write_bytes("/card/big.bin.part", b"?" * 12_000)
+    assert dev.resume_push(src, "/card/big.bin.part") == 0
+    assert dev.read_bytes("/card/big.bin.part") == src.read_bytes()
+
+
+def test_a_resumed_push_that_drops_again_keeps_what_arrived(dev, tmp_path):
+    src = _source(tmp_path)
+    dev.fail_after_bytes = 3000
+    with pytest.raises(DeviceGone):
+        dev.resume_push(src, "/card/big.bin.part")
+    dev.online = True
+    dev.fail_after_bytes = 2000              # counts what this call sends, not the whole file
+    with pytest.raises(DeviceGone):
+        dev.resume_push(src, "/card/big.bin.part")
+    dev.online = True
+    assert dev.stat("/card/big.bin.part").size == 5000
+    assert dev.resume_push(src, "/card/big.bin.part") == 5000
+    assert dev.read_bytes("/card/big.bin.part") == src.read_bytes()
+    assert dev.fail_after_bytes is None
+
+
+def test_what_a_test_can_set_for_a_push_holds_for_a_resumed_push(dev, tmp_path):
+    src = _source(tmp_path)
+    dev.push_error = "No space left on device"
+    with pytest.raises(DeviceError, match="No space"):
+        dev.resume_push(src, "/card/a.part")
+    assert dev.online and dev.push_error is None
+    dev.remove("/card/a.part")
+    dev.corrupt_pushes = 1
+    dev.resume_push(src, "/card/a.part")
+    assert dev.md5("/card/a.part") != hashlib.md5(src.read_bytes()).hexdigest()
+    assert dev.corrupt_pushes == 0
+    assert ("push", "/card/a.part") in dev.calls
+    assert not dev.app_can_use("/card/a.part")       # it was not there, so the shell made it

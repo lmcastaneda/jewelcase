@@ -151,31 +151,46 @@ class FakeDevice(Device):
         os.replace(tmp, p)
 
     def push(self, local: Path, remote: str, progress: Progress | None = None) -> None:
+        self._send(local, remote, 0, progress)
+
+    def resume_push(self, local: Path, remote: str, progress: Progress | None = None) -> int:
+        there = self.stat(remote)
+        start = there.size if there and there.size <= Path(local).stat().st_size else 0
+        if progress:
+            progress(start)
+        self._send(local, remote, start, progress)
+        return start
+
+    def _send(self, local: Path, remote: str, start: int, progress: Progress | None) -> None:
+        """Send `local` from byte `start` on, after the `start` bytes `remote` holds; at 0 `remote` is replaced."""
         self._check("push", remote)
         dst = self._p(remote)
         dst.parent.mkdir(parents=True, exist_ok=True)
         if not dst.exists():
             self.shell_made.add(remote)
-        done = 0
+        mode = "ab" if start else "wb"
+        sent = 0
         limit, self.fail_after_bytes = self.fail_after_bytes, None
         if self.push_error:
             message, self.push_error = self.push_error, None
-            dst.write_bytes(Path(local).read_bytes()[:10])
+            with open(dst, mode) as out:
+                out.write(Path(local).read_bytes()[start:start + 10])
             raise DeviceError(message)
-        with open(local, "rb") as src, open(dst, "wb") as out:
+        with open(local, "rb") as src, open(dst, mode) as out:
+            src.seek(start)
             while True:
                 block = src.read(64 * 1024)
                 if not block:
                     break
-                if limit is not None and done + len(block) > limit:
-                    out.write(block[: max(0, limit - done)])
+                if limit is not None and sent + len(block) > limit:
+                    out.write(block[: max(0, limit - sent)])
                     out.flush()
                     self.online = False
                     raise DeviceGone("fake device unplugged during push")
                 out.write(block)
-                done += len(block)
+                sent += len(block)
                 if progress:
-                    progress(done)
+                    progress(start + sent)
         if self.corrupt_pushes > 0:
             self.corrupt_pushes -= 1
             with open(dst, "r+b") as f:
