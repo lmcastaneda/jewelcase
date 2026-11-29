@@ -1,0 +1,23 @@
+{
+  "name": "chdman",
+  "buildsystem": "simple",
+  "build-commands": [
+    "make -j4 TOOLS=1 EMULATOR=0 NOWERROR=1 PRECOMPILE=0 USE_QTDEBUG=0 PYTHON_EXECUTABLE=python3 build/generated/version.cpp build/projects/sdl/mame/gmake-linux/Makefile",
+    "make -C build/projects/sdl/mame/gmake-linux config=release64 -j4 chdman",
+    "install -Dm755 chdman /app/bin/chdman",
+    "install -Dm644 -t /app/share/licenses/chdman COPYING docs/legal/BSD-3-Clause",
+    "install -Dm644 -T 3rdparty/zlib/LICENSE /app/share/licenses/chdman/zlib-LICENSE",
+    "install -Dm644 -T 3rdparty/zstd/LICENSE /app/share/licenses/chdman/zstd-LICENSE",
+    "install -Dm644 -T 3rdparty/zstd/COPYING /app/share/licenses/chdman/zstd-COPYING",
+    "install -Dm644 -T 3rdparty/flac/COPYING.Xiph /app/share/licenses/chdman/flac-COPYING.Xiph",
+    "install -Dm644 -T 3rdparty/utf8proc/LICENSE.md /app/share/licenses/chdman/utf8proc-LICENSE.md",
+    "install -Dm644 -T 3rdparty/lzma/DOC/lzma-sdk.txt /app/share/licenses/chdman/lzma-sdk.txt"
+  ],
+  "sources": [
+    {
+      "type": "archive",
+      "url": "https://github.com/mamedev/mame/archive/refs/tags/mame0289.tar.gz",
+      "sha256": "0929cc749afabcef892900e10dd90bd8b05f94a7dde8f367ac6a5d2082589f84"
+    }
+  ]
+}

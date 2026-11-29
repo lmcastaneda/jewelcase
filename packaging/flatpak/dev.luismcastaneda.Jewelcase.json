@@ -18,6 +18,7 @@
   ],
   "modules": [
     "7zip.json",
+    "chdman.json",
     {
       "name": "jewelcase",
       "buildsystem": "simple",

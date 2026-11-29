@@ -42,10 +42,12 @@ Nothing in `src/` contains it: the app reads it from `FLATPAK_ID` at run time.
   shares (the sandbox's `/tmp` is private, so the usual socket would not be found).
 - The dock progress signal (`com.canonical.Unity.LauncherEntry`) may not get through the sandbox's bus
   filter; it is best effort and nothing breaks without it.
-- `7z` is inside: the manifest builds 7-Zip from source (see "7-Zip" below) and installs it as
-  `/app/bin/7zz`, which the app finds on the PATH. `chdman` is not in the runtime and not bundled yet, so
-  inside the Flatpak discs are not made into CHD; the app unpacks them as they are. MAME's `chdman` tool
-  is a big build and gets its own module file next to `7zip.json`.
+- `7z` and `chdman` are inside: the manifest builds 7-Zip and MAME's `chdman` from source (see "7-Zip"
+  and "chdman" below) and installs them as `/app/bin/7zz` and `/app/bin/chdman`, which the app finds on
+  the PATH. Disc images are made into CHD as with an AppImage on a machine that has `chdman`, and game IDs
+  are read from DVD-type CHDs.
+  `dolphin-tool` is not inside, so a GameCube or Wii disc is unpacked as it is instead of being made into
+  an RVZ.
   Running the host's tools with `flatpak-spawn --host` would need `--talk-name=org.freedesktop.Flatpak`,
   which is a sandbox escape, so it is not done.
 
@@ -69,12 +71,44 @@ the only download.
 - A newer release: change the version in the address, download that archive, hash it, compare the hash
   with the release's published digest, and put it in `sha256`.
 
+## chdman
+
+`chdman.json` is its own module, listed after `7zip.json` and before `jewelcase`. It builds `chdman`
+from MAME 0.289, the newest stable MAME release when it was added, from GitHub's archive of the
+`mame0289` tag in the mamedev/mame repository (about 213 MB). The sha256 was computed here from that
+download, and flatpak-builder's own download of the address matched it. That archive is the only download.
+
+- Only `chdman` is built: the makefile generates the project files with `TOOLS=1 EMULATOR=0`, then
+  `make chdman` builds that tool and the libraries it links (MAME's `utils` and `ocore`, and the copies
+  of zlib, Zstandard, libFLAC, utf8proc and the LZMA SDK in MAME's `3rdparty`), nothing else. Only
+  `/app/bin/chdman` is installed. It builds with four jobs, which keeps memory use low.
+- `USE_QTDEBUG=0`: the project generator otherwise looks for Qt's `moc`, which the SDK does not have.
+  `PRECOMPILE=0` skips precompiled headers, which only the emulator uses. `NOWERROR=1`: GCC 16 warns in
+  libFLAC and MAME's code, and MAME builds with `-Werror` by default.
+- It loads `libSDL2-2.0.so.0` (MAME's OS layer uses SDL for the clipboard), `libstdc++`, `libgcc_s`,
+  `libm` and `libc`, all in the Platform runtime; the Platform's SDL2 is sdl2-compat.
+- `chdman`'s own source files and the MAME code it links are under the BSD 3-Clause licence (their file
+  headers say so; MAME as a whole is GPL-2.0). `COPYING`, `docs/legal/BSD-3-Clause` and the licence
+  files of zlib, Zstandard, libFLAC (`COPYING.Xiph`), utf8proc and the LZMA SDK (public domain) go to
+  `/app/share/licenses/chdman/`.
+- A newer release: change the tag in the address, download that archive, hash it and put the hash in
+  `sha256`.
+
+## The build cache
+
+`packaging/build-flatpak.sh` keeps flatpak-builder's module cache in `.flatpak-build/state`. A module
+is built again only when its entry in the manifest or one of its sources changes, so `chdman` and 7-Zip
+are built once; the AppImage is a source of the `jewelcase` module, so a new AppImage is always
+installed again. Delete `.flatpak-build` to build everything from scratch.
+
 ## Built and checked
 
 `packaging/build-flatpak.sh` builds the bundle with flatpak-builder 1.4.8 and Flatpak 1.16.6 against the
 26.08 runtimes, from the AppImage unchanged and with this manifest as it is: `dist/Jewelcase.flatpak`
-is about 42 MB and installs as about 158 MB (7-Zip adds about 1.4 MB and 3 MB of that); the build
-takes about a minute and a half without a cache.
+is about 42 MB and installs as about 160 MB (7-Zip adds about 1.4 MB and 3 MB of that, `chdman` about
+1.1 MB and 2.5 MB). With an empty cache the build takes about three and a half minutes, `chdman` about a
+minute and a half of that; with the cache filled, a new AppImage takes about a minute and a quarter, most
+of it exporting and bundling.
 
 `packaging/check-flatpak.sh [bundle]` checks a bundle without installing it for you. It installs the
 bundle into a throwaway Flatpak user installation under `.flatpak-build/check` (`FLATPAK_USER_DIR`), with
@@ -88,6 +122,7 @@ that fails:
 - `flatpak run --env=QT_QPA_PLATFORM=offscreen dev.luismcastaneda.Jewelcase --demo gui --selftest` prints
   `selftest ok`, so the real bundle starts in its sandbox with the permissions above, on demo data;
 - `7zz` is found on the sandbox's PATH, lists Rar among its formats (`7zz i`), and packs a made-up file
-  of random bytes into a `.7z`, lists it and unpacks it with the same bytes back.
-
-`chdman` is still not inside; see above.
+  of random bytes into a `.7z`, lists it and unpacks it with the same bytes back;
+- `chdman` is found on the sandbox's PATH, makes a CHD of a made-up 1 MiB image of random bytes with
+  `createdvd`, passes `verify` and gives the same bytes back with `extractdvd`: the three commands the app
+  runs.

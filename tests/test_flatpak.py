@@ -85,9 +85,29 @@ def test_7zip_is_built_with_rar_support_and_installs_its_licence():
     assert "DOC/License.txt" in commands and "/app/share/licenses/7zip" in commands
 
 
+def test_the_manifest_builds_chdman_from_its_own_file_after_7zip_and_before_the_app_and_installs_only_chdman():
+    listed = manifest()["modules"]
+    assert "chdman.json" in listed
+    assert listed.index("7zip.json") < listed.index("chdman.json")
+    names = [m["name"] for m in modules()]
+    assert names.index("chdman") < names.index("jewelcase")
+    commands = " ".join(module("chdman")["build-commands"])
+    installs = [c for c in module("chdman")["build-commands"] if c.startswith("install")]
+    assert "/app/bin/chdman" in commands
+    assert [c for c in installs if "/app/bin" in c and "/app/bin/chdman" not in c] == []
+    assert "/app/share/licenses/chdman" in commands
+
+
+def test_chdman_is_built_from_a_mame_release_tag_archive():
+    (source,) = [s for s in module("chdman")["sources"] if "url" in s]
+    assert re.fullmatch(r"https://github\.com/mamedev/mame/archive/refs/tags/mame0\d{3}\.tar\.gz", source["url"])
+    assert source["type"] == "archive"
+
+
 def test_every_downloaded_source_in_every_module_file_has_an_https_address_and_a_sha256():
     downloaded = [s for m in modules() for s in m.get("sources", []) if "url" in s]
     assert downloaded
+    assert {m["name"] for m in modules() if any("url" in s for s in m.get("sources", []))} >= {"7zip", "chdman"}
     for s in downloaded:
         assert s["url"].startswith("https://"), s["url"]
         assert re.fullmatch(r"[0-9a-f]{64}", s.get("sha256", "")), s
@@ -110,7 +130,7 @@ def test_the_check_script_is_valid_shell_and_names_the_same_id_as_the_manifest()
 def test_the_check_script_runs_the_app_only_with_demo_and_never_adb():
     lines = [line.split("#")[0] for line in CHECK_SCRIPT.read_text().splitlines()]
     runs = [line for line in lines if "flatpak run" in line or "--command" in line]
-    app_runs = [line for line in runs if "--command=7zz" not in line]
+    app_runs = [line for line in runs if "--command=7zz" not in line and "--command=chdman" not in line]
     assert app_runs and all("--demo gui --selftest" in line for line in app_runs), app_runs
     assert not any("adb" in line for line in lines)
 
@@ -121,6 +141,19 @@ def test_the_check_script_packs_lists_and_unpacks_a_made_up_file_with_7zz_and_lo
     for step in (" a ", " l ", " x ", " i"):
         assert any(step in line for line in text.splitlines() if "sevenzip" in line or "7zz" in line), step
     assert "Rar" in text and "cmp" in text
+
+
+def test_the_check_script_turns_a_made_up_file_into_a_chd_verifies_it_and_gets_the_same_bytes_back():
+    lines = CHECK_SCRIPT.read_text().splitlines()
+    assert any("--command=chdman" in line for line in lines)
+    chdman = [line for line in lines if "chdman" in line]
+    for step in ("createdvd", "verify", "extractdvd"):
+        assert any(step in line for line in chdman), step
+    made_up = [line for line in lines if "made-up.iso" in line and "head -c" in line]
+    assert made_up
+    size = re.search(r"head -c (\d+)", made_up[0])
+    assert size and int(size.group(1)) % 2048 == 0, made_up[0]     # a DVD image is whole 2048-byte sectors
+    assert any("cmp" in line and "made-up.iso" in line for line in lines)
 
 
 def test_the_check_script_keeps_its_flatpak_installation_and_home_inside_the_build_folder():
