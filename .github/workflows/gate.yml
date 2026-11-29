@@ -225,14 +225,20 @@ jobs:
             gh pr comment "$PR" --body "$(printf 'Reviewed and approved. This merges by itself once the tests pass.\n\n%s' "$summary")"
             gh pr merge "$PR" --auto --squash --match-head-commit "$SHA"
             # GitHub does not close the issue when a pull request opened by a workflow merges, and that
-            # merge starts no workflow either. So wait for it here and then close the issue. If the tests
-            # take longer or fail, the fix workflow closes the issue the next time it runs.
+            # merge starts no workflow either. So wait for it here and then close the issue. If it is
+            # still open at the end of the wait, the sweep hands it to the maintainer if its tests failed.
+            # Each run of the fix workflow tidies and sweeps again: it closes the issue of a fix that
+            # merged later, and hands over one still open three hours after it was opened.
             for _ in $(seq 1 80); do
               state=$(gh pr view "$PR" --json state --jq .state || echo OPEN)
               [ "$state" = "OPEN" ] || break
               sleep 15
             done
-            if [ "$state" = "MERGED" ]; then python3 .github/scripts/pick_issue.py tidy; fi
+            if [ "$state" = "MERGED" ]; then
+              python3 .github/scripts/pick_issue.py tidy
+            elif [ "$state" = "OPEN" ]; then
+              python3 .github/scripts/pick_issue.py sweep
+            fi
           else
             gh pr merge "$PR" --disable-auto || true
             status failure "Waits for the maintainer"

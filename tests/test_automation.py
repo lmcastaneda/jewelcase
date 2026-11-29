@@ -3,6 +3,7 @@
 These rules are plain scripts (.github/scripts) so that they can be tested here and cannot be talked out
 of their decision by the text of an issue or a pull request.
 """
+import datetime
 import importlib.util
 import json
 import os
@@ -359,6 +360,165 @@ def test_a_fixed_issue_is_closed_with_a_word_and_no_longer_marked_as_taken(monke
     changes = [c for c in calls if c[1] in ("close", "edit")]
     assert changes == [("issue", "close", "4", "--comment", "Fixed by pull request #10, which has been merged."),
                        ("issue", "edit", "4", "--remove-label", "claude:working")]
+
+
+NOW = datetime.datetime(2026, 11, 28, 12, 0, tzinfo=datetime.timezone.utc)
+SHA = "c" * 40
+
+
+def opened(number, hours_ago, *labels, now=NOW, **over):
+    """One of Claude's fixes, open, as `gh pr list` reports it."""
+    created = (now - datetime.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {**merged(number, f"claude/issue-{number - 100}"), "headRefOid": SHA, "createdAt": created,
+            "labels": [{"name": n} for n in labels], **over}
+
+
+def test_a_fix_whose_tests_failed_is_stuck():
+    for state in ("failure", "error"):
+        assert pick.stuck([opened(104, 0.5)], {104: state}, NOW) == [(104, "The tests failed.")]
+
+
+def test_a_fix_still_open_three_hours_after_it_was_opened_is_stuck_and_one_opened_an_hour_ago_is_not():
+    prs = [opened(104, 3.5), opened(105, 1)]
+    assert pick.stuck(prs, {104: "pending", 105: "pending"}, NOW) == [
+        (104, "It has not merged three hours after it was opened.")]
+    assert pick.stuck([opened(105, 1)], {}, NOW) == []          # no tests reported yet
+
+
+@pytest.mark.parametrize("label", ["needs-maintainer", "hold"])
+def test_a_fix_that_already_waits_for_the_maintainer_or_is_held_is_not_stuck(label):
+    assert pick.stuck([opened(104, 5, label)], {104: "failure"}, NOW) == []
+
+
+def test_a_strangers_look_alike_pull_request_is_never_stuck():
+    for odd in (opened(104, 5, isCrossRepository=True),                                     # from a fork
+                opened(104, 5, baseRefName="some-branch"),                                  # not into main
+                opened(104, 5, author={"login": "somebody", "is_bot": False}),
+                opened(104, 5, headRefName="fix-typo"), {}):
+        assert pick.stuck([odd], {104: "failure"}, NOW) == []
+
+
+def sweeping(monkeypatch, prs, tests="failure", fail=()):
+    """Sweep with a stand-in for gh. Returns what was handed over and what it asked gh to change."""
+    calls = []
+
+    def gh(*args):
+        calls.append(args)
+        if args[:2] in fail:
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr="not allowed")
+        if args[:2] == ("pr", "list"):
+            return json.dumps(prs)
+        if args[0] == "api":
+            assert args[1] == f"repos/someone/jewelcase/commits/{SHA}/status"
+            return json.dumps({"statuses": [{"context": "other", "state": "failure"},
+                                            {"context": "tests", "state": tests}]})
+        return ""
+
+    monkeypatch.setenv("GH_REPO", "someone/jewelcase")
+    monkeypatch.setattr(pick, "_gh", gh)
+    handed = pick.sweep()
+    return handed, [c for c in calls if c[:2] in (("pr", "merge"), ("pr", "edit"), ("pr", "comment"))]
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def test_an_approved_fix_whose_tests_failed_is_handed_to_the_maintainer_with_a_word(monkeypatch):
+    handed, changes = sweeping(monkeypatch, [opened(104, 0.5, now=now())])
+    assert handed == [(104, "The tests failed.")]
+    assert changes == [("pr", "merge", "104", "--disable-auto"),
+                       ("pr", "edit", "104", "--add-label", "needs-maintainer"),
+                       ("pr", "comment", "104", "--body",
+                        "This does not merge by itself. The maintainer decides.\n\n- The tests failed.")]
+
+
+def test_a_fix_still_open_three_hours_after_it_was_opened_is_handed_over_and_a_young_one_is_left_alone(
+        monkeypatch):
+    handed, changes = sweeping(monkeypatch, [opened(104, 4, now=now()), opened(105, 1, now=now())],
+                               tests="pending")
+    assert handed == [(104, "It has not merged three hours after it was opened.")]
+    assert [c[2] for c in changes] == ["104", "104", "104"]
+    assert changes[-1][-1].endswith("\n\n- It has not merged three hours after it was opened.")
+
+
+def test_a_fix_that_already_waits_for_the_maintainer_or_is_held_is_not_touched_again(monkeypatch):
+    prs = [opened(104, 5, "needs-maintainer", now=now()), opened(105, 5, "hold", now=now())]
+    assert sweeping(monkeypatch, prs) == ([], [])
+
+
+def test_a_strangers_look_alike_pull_request_is_never_swept(monkeypatch):
+    prs = [opened(104, 5, isCrossRepository=True, now=now()), opened(105, 5, baseRefName="dev", now=now()),
+           opened(106, 5, author={"login": "somebody", "is_bot": False}, now=now())]
+    assert sweeping(monkeypatch, prs) == ([], [])
+
+
+def test_if_the_label_cannot_be_set_no_comment_is_posted(monkeypatch):
+    handed, changes = sweeping(monkeypatch, [opened(104, 0.5, now=now())], fail={("pr", "edit")})
+    assert handed == []
+    assert [c[1] for c in changes] == ["merge", "edit"]
+
+
+def test_if_auto_merge_cannot_be_taken_back_the_fix_is_still_labelled_and_told(monkeypatch):
+    handed, changes = sweeping(monkeypatch, [opened(104, 0.5, now=now())], fail={("pr", "merge")})
+    assert handed == [(104, "The tests failed.")]
+    assert [c[1] for c in changes] == ["merge", "edit", "comment"]
+
+
+LATER = "A fix for this starts later: only a few fixes are worked on at a time."
+
+
+def picking(monkeypatch, tmp_path, wanted="", waiting=0, sweep_fails=False, comments=()):
+    """Run the picker with a stand-in for gh. Returns the number it wrote out and every call to gh."""
+    calls = []
+    own = [{"headRefName": f"claude/issue-{n}", "isCrossRepository": False} for n in range(1, waiting + 1)]
+
+    def gh(*args):
+        calls.append(args)
+        if args[:2] == ("issue", "list") and pick.TAKEN in args:      # tidying up finds nothing to close
+            return "[]"
+        if args[:2] == ("pr", "list") and "createdAt" in args[-1]:        # the sweep's own list
+            if sweep_fails:
+                raise subprocess.CalledProcessError(1, ["gh", *args], stderr="not allowed")
+            return "[]"
+        if args[:2] == ("pr", "list"):
+            return json.dumps(own)
+        if args[:2] == ("issue", "list"):
+            return json.dumps([issue(4, "bug", "claude:ready"), issue(5, "bug")])
+        if args[:2] == ("issue", "view"):
+            ready = issue(int(args[2]), "bug", "claude:ready") if args[2] == "4" else issue(int(args[2]), "bug")
+            return json.dumps({**ready, "comments": [{"body": b} for b in comments]})
+        return ""
+
+    out = tmp_path / "out"
+    out.unlink(missing_ok=True)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("WANTED", wanted)
+    monkeypatch.setenv("GH_REPO", "someone/jewelcase")
+    monkeypatch.setattr(pick, "_gh", gh)
+    monkeypatch.setattr(pick.sys, "argv", ["pick_issue.py"])
+    assert pick.main() == 0
+    return out.read_text(), calls
+
+
+def test_sweeping_must_not_stop_the_next_fix(monkeypatch, tmp_path):
+    out, calls = picking(monkeypatch, tmp_path, sweep_fails=True)
+    assert any(c[:2] == ("pr", "list") and "createdAt" in c[-1] for c in calls)      # it did try
+    assert out == "number=4\n"
+    assert ("issue", "edit", "4", "--add-label", "claude:working") in calls
+
+
+def test_when_the_limit_stops_a_fix_that_triage_asked_for_that_issue_is_told_once_and_a_run_on_the_clock_says_nothing(
+        monkeypatch, tmp_path):
+    out, calls = picking(monkeypatch, tmp_path, wanted="4", waiting=pick.MAX_OPEN)
+    assert out == "number=\n"
+    assert [c for c in calls if c[:2] == ("issue", "comment")] == [("issue", "comment", "4", "--body", LATER)]
+    out, calls = picking(monkeypatch, tmp_path, wanted="4", waiting=pick.MAX_OPEN, comments=["Thanks.", LATER])
+    assert [c for c in calls if c[:2] == ("issue", "comment")] == []        # it was told already
+    for wanted in ("", "5"):                                                # on the clock; not ready
+        out, calls = picking(monkeypatch, tmp_path, wanted=wanted, waiting=pick.MAX_OPEN)
+        assert out == "number=\n"
+        assert [c for c in calls if c[1] in ("comment", "edit")] == []
 
 
 # ---------------------------------------------------------------- when a release is made
@@ -909,6 +1069,36 @@ def test_fixed_issues_are_closed_right_after_the_merge_and_again_whenever_a_fix_
     assert script.index("gh pr merge \"$PR\" --auto") < script.index("pick_issue.py tidy")
     assert merge["permissions"]["issues"] == "write"
     assert "tidy()" in (SCRIPTS / "pick_issue.py").read_text().split("def main()")[1]
+
+
+def after_the_wait(tmp_path, state):
+    """Run the gate's wait for the merge and what follows it, with stand-ins for gh, sleep and python3.
+    Returns what python3 was asked to run."""
+    merge = workflow("gate.yml")["jobs"]["merge"]
+    script = next(s["run"] for s in steps(merge) if "merge_gate.py decide" in s.get("run", "")).splitlines()
+    start = next(i for i, line in enumerate(script) if line.strip().startswith("for _ in $(seq"))
+    end = next(i for i in range(start, len(script)) if script[i].strip() == "fi" or script[i].endswith("; fi"))
+    log = tmp_path / "calls.log"
+    log.unlink(missing_ok=True)
+    for name, body in (("gh", f"echo {state}"), ("sleep", "true"), ("python3", 'echo "$*" >> "$LOG"')):
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "LOG": str(log), "PR": "104"}
+    ran = subprocess.run(["bash", "-eo", "pipefail", "-c", "\n".join(script[start:end + 1])], env=env,
+                         capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    return log.read_text() if log.exists() else ""
+
+
+def test_the_gate_sweeps_when_the_pull_request_it_approved_has_not_merged_by_the_end_of_its_wait(tmp_path):
+    assert after_the_wait(tmp_path, "OPEN") == ".github/scripts/pick_issue.py sweep\n"
+    assert after_the_wait(tmp_path, "MERGED") == ".github/scripts/pick_issue.py tidy\n"
+    assert after_the_wait(tmp_path, "CLOSED") == ""
+
+
+def test_the_job_that_picks_an_issue_may_label_and_comment_on_pull_requests_but_not_write_to_the_repository():
+    assert workflow("fix.yml")["jobs"]["pick"]["permissions"] == {
+        "contents": "read", "issues": "write", "pull-requests": "write", "statuses": "read"}
 
 
 def test_the_tests_started_for_one_of_claudes_fixes_report_their_result_as_a_status():

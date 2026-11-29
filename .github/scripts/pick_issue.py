@@ -5,7 +5,8 @@ An issue is picked only if triage labelled it `claude:ready` and nothing has set
 WANTED set (the triage workflow passes the issue it just read) only that issue is considered.
 Writes `number=<n>` to GITHUB_OUTPUT, or `number=` when there is nothing to do.
 
-Before picking, and when called as `pick_issue.py tidy`, it closes the issues whose fix has merged.
+Before picking, and when called as `pick_issue.py tidy`, it closes the issues whose fix has merged. Then,
+and when called as `pick_issue.py sweep`, it hands the fixes that are stuck to the maintainer.
 """
 from __future__ import annotations
 
@@ -19,9 +20,14 @@ import sys
 READY = "claude:ready"
 TAKEN = "claude:working"
 BLOCKERS = (TAKEN, "needs-maintainer", "needs-info", "duplicate", "out-of-scope", "hold")
+HANDED = ("needs-maintainer", "hold")     # a pull request with one of these is the maintainer's already
 BRANCH = re.compile(r"claude/issue-[1-9][0-9]{0,8}")
+SHA = re.compile(r"[0-9a-f]{40}")
 MAX_OPEN = 3        # fixes waiting to merge; no new one starts beyond this
 MAX_PER_DAY = 6     # fixes opened in the last 24 hours
+STUCK_AFTER_HOURS = 3   # a healthy fix merges within about an hour of being opened
+HANDED_OVER = "This does not merge by itself. The maintainer decides."
+LATER = "A fix for this starts later: only a few fixes are worked on at a time."
 
 
 def _labels(issue: dict) -> set[str]:
@@ -55,25 +61,55 @@ def may_start(open_fixes: int, fixes_today: int) -> bool:
     return open_fixes < MAX_OPEN and fixes_today < MAX_PER_DAY
 
 
+def _own_fix(pr: dict) -> bool:
+    """Whether a pull request is one of Claude's own fixes: opened by the workflows' bot from the branch
+    claude/issue-N in this repository, into main. Anyone can name a branch in a fork."""
+    author = pr.get("author") or {}
+    return (pr.get("isCrossRepository") is False and pr.get("baseRefName") == "main"
+            and author.get("is_bot") is True and author.get("login") == "app/github-actions"
+            and isinstance(pr.get("headRefName"), str) and bool(BRANCH.fullmatch(pr["headRefName"]))
+            and isinstance(pr.get("number"), int))
+
+
 def fixed(issues: list[dict], merged: list[dict]) -> list[tuple[int, int]]:
     """(issue, pull request) for every issue Claude was working on whose fix has merged.
 
-    Only Claude's own fix counts: opened by the workflows' bot from the branch claude/issue-N in this
-    repository and merged into main. Anyone can name a branch in a fork.
+    Only Claude's own fix counts, merged into main.
     """
-    by_branch = {}
-    for p in merged:
-        author = p.get("author") or {}
-        if (p.get("isCrossRepository") is False and p.get("baseRefName") == "main"
-                and author.get("is_bot") is True and author.get("login") == "app/github-actions"
-                and isinstance(p.get("headRefName"), str) and isinstance(p.get("number"), int)):
-            by_branch[p["headRefName"]] = p["number"]
+    by_branch = {p["headRefName"]: p["number"] for p in merged if _own_fix(p)}
     done = []
     for i in issues:
         number = i.get("number")
         if isinstance(number, int) and TAKEN in _labels(i) and f"claude/issue-{number}" in by_branch:
             done.append((number, by_branch[f"claude/issue-{number}"]))
     return sorted(done)
+
+
+def _opened(pr: dict) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.strptime(str(pr.get("createdAt")), "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def stuck(prs: list[dict], tests: dict[int, str | None], now: datetime.datetime) -> list[tuple[int, str]]:
+    """(pull request, reason) for every one of Claude's open fixes that will not merge by itself.
+
+    `tests` holds the state of the newest `tests` status on each one's head commit. A fix is stuck when
+    its tests failed, or when it is still open long after a healthy fix would have merged. One labelled
+    for the maintainer or held is the maintainer's already and is left alone.
+    """
+    found = []
+    for p in prs:
+        if not _own_fix(p) or _labels(p).intersection(HANDED):
+            continue
+        opened = _opened(p)
+        if tests.get(p["number"]) in ("failure", "error"):
+            found.append((p["number"], "The tests failed."))
+        elif opened is not None and now - opened > datetime.timedelta(hours=STUCK_AFTER_HOURS):
+            found.append((p["number"], "It has not merged three hours after it was opened."))
+    return sorted(found)
 
 
 def _gh(*args: str) -> str:
@@ -96,14 +132,67 @@ def tidy() -> list[tuple[int, int]]:
     return done
 
 
+def _tests(sha: object) -> str | None:
+    """The state of the newest `tests` status on a commit, or None while it has none."""
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        return None
+    combined = json.loads(_gh("api", f"repos/{os.environ['GH_REPO']}/commits/{sha}/status"))
+    states = [s.get("state") for s in combined.get("statuses") or []
+              if isinstance(s, dict) and s.get("context") == "tests"]
+    return states[0] if states else None
+
+
+def sweep() -> list[tuple[int, str]]:
+    """Hand Claude's fixes that are stuck to the maintainer: auto-merge taken back, labelled, told why once."""
+    prs = json.loads(_gh("pr", "list", "--state", "open", "--limit", "100", "--json",
+                         "number,headRefName,headRefOid,isCrossRepository,baseRefName,author,labels,createdAt"))
+    tests = {p["number"]: _tests(p.get("headRefOid")) for p in prs if _own_fix(p)}
+    handed = []
+    for number, reason in stuck(prs, tests, datetime.datetime.now(datetime.timezone.utc)):
+        try:
+            _gh("pr", "merge", str(number), "--disable-auto")
+        except subprocess.CalledProcessError as error:      # the label and the comment still say it
+            print(f"Could not take auto-merge back on pull request #{number}: {error.stderr.strip() or error}")
+        try:
+            _gh("pr", "edit", str(number), "--add-label", "needs-maintainer")
+        except subprocess.CalledProcessError as error:      # the label is what keeps the comment to one
+            print(f"Could not label pull request #{number}: {error.stderr.strip() or error}")
+            continue
+        _gh("pr", "comment", str(number), "--body", f"{HANDED_OVER}\n\n- {reason}")
+        print(f"Handed pull request #{number} to the maintainer: {reason}")
+        handed.append((number, reason))
+    return handed
+
+
+def tell_later(number: int) -> bool:
+    """Tell a ready issue, once, that its fix waits for the limit. True if it was told now.
+
+    Triage starts the fix again for every new comment on a ready issue, so an earlier word is looked for.
+    """
+    issue = json.loads(_gh("issue", "view", str(number), "--json", "number,labels,comments"))
+    told = any(isinstance(c, dict) and str(c.get("body") or "").strip() == LATER
+               for c in issue.get("comments") or [])
+    if told or not eligible(issue):
+        return False
+    _gh("issue", "comment", str(number), "--body", LATER)
+    return True
+
+
 def main() -> int:
     if sys.argv[1:] == ["tidy"]:
         tidy()
+        return 0
+    if sys.argv[1:] == ["sweep"]:
+        sweep()
         return 0
     try:
         tidy()
     except subprocess.CalledProcessError as error:      # tidying up must not stop the next fix
         print(f"Could not close fixed issues: {error.stderr.strip() or error}")
+    try:
+        sweep()
+    except subprocess.CalledProcessError as error:      # nor must handing stuck fixes over
+        print(f"Could not hand stuck fixes to the maintainer: {error.stderr.strip() or error}")
     wanted = os.environ.get("WANTED", "").strip()
     wanted_number = int(wanted) if wanted.isdigit() else None
     fields = "headRefName,isCrossRepository"
@@ -114,6 +203,8 @@ def main() -> int:
     number = None
     if not may_start(open_fixes, today):
         print(f"{open_fixes} fixes are waiting to merge and {today} were opened today; not starting another.")
+        if wanted_number is not None and tell_later(wanted_number):
+            print(f"Told issue #{wanted_number} that its fix starts later.")
     else:
         issues = json.loads(_gh("issue", "list", "--state", "open", "--label", READY, "--limit", "100",
                                 "--json", "number,labels,createdAt"))
