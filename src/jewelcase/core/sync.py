@@ -415,9 +415,10 @@ class Runner:
             return "failed", "a different file with this name is already on the device"
         dev.mkdir(f"{self._root}/{system}")
         part = remote + ".part"
-        for _ in range(2):
+        copies, forgiven = 0, False
+        while copies < 2:
             try:
-                dev.push(self.library.file_path(system, name), part, self._transfer_progress(step))
+                had = dev.resume_push(self.library.file_path(system, name), part, self._transfer_progress(step))
             except DeviceError:
                 dev.remove(part)        # the device is still there: do not leave half a file behind
                 raise
@@ -425,8 +426,12 @@ class Runner:
             if dev.md5(part) == want:
                 dev.rename(part, remote)
                 self._remember_device_hash(dev, system, name, want)
-                return "done", ""
+                return "done", "went on from where it stopped" if had else ""
             dev.remove(part)
+            if had and not forgiven:
+                forgiven = True         # a wrong half file is not a try: the whole file still gets two copies
+            else:
+                copies += 1
         return "failed", "the copy on the device did not match the library file (tried twice)"
 
     def _do_cover(self, dev: Device, p: dict, step: JobStep):
