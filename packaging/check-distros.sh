@@ -28,19 +28,25 @@ printf '%-40s %-8s %s\n' "distro" "result" "detail"
 for target in "${TARGETS[@]}"; do
   image=${target%%|*}
   setup=${target#*|}
-  out=$(timeout "${JEWELCASE_CHECK_TIMEOUT:-420}" podman run --rm --security-opt label=disable -v "$ROOT/dist":/app:ro "$image" sh -c "
+  # The loader check (packaging/loader-check.sh) sees what the offscreen selftest cannot: a bundled
+  # library older than one of the distro's own libraries asks for.
+  out=$(timeout "${JEWELCASE_CHECK_TIMEOUT:-420}" podman run --rm --security-opt label=disable \
+      -v "$ROOT/dist":/app:ro -v "$ROOT/packaging":/pkg:ro "$image" sh -c "
       $setup
       glibc=\$(ldd --version 2>&1 | head -1 | grep -o '[0-9.]*\$')
       cd /tmp && QT_QPA_PLATFORM=offscreen /app/Jewelcase-x86_64.AppImage --appimage-extract-and-run --demo gui --selftest 2>&1 | tail -5
+      cd /tmp && /app/Jewelcase-x86_64.AppImage --appimage-extract >/dev/null && sh /pkg/loader-check.sh /tmp/squashfs-root 2>&1
       echo \"glibc \$glibc\"" 2>&1)
-  if echo "$out" | grep -q '^selftest ok'; then
+  if echo "$out" | grep -q '^selftest ok' && echo "$out" | grep -q '^loader check ok'; then
     result=pass
   else
     result=FAIL
     fail=1
   fi
-  detail=$(echo "$out" | grep -E '^(https|glibc|games|pictures)' | tr '\n' ' ')
+  detail=$(echo "$out" | grep -E '^(https|glibc|games|pictures|loader check)' | tr '\n' ' ')
   [ "$result" = FAIL ] && detail=$(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-200)
+  [ "$result" = FAIL ] && echo "$out" | grep -q "version \`.*' not found" \
+    && detail=$(echo "$out" | grep -m1 "version \`.*' not found" | cut -c1-300)
   [ "$result" = FAIL ] && [ -z "$out" ] && detail="no output: the container did not finish in time (package mirror?)"
   printf '%-40s %-8s %s\n' "${image#docker.io/}" "$result" "$detail"
 done
