@@ -1,5 +1,6 @@
 """The Flatpak packaging files: checked for shape without flatpak installed."""
 import json
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from configparser import ConfigParser
@@ -12,6 +13,15 @@ APP_ID = "dev.luismcastaneda.Jewelcase"
 
 def manifest() -> dict:
     return json.loads((FLATPAK / f"{APP_ID}.json").read_text())
+
+
+def modules() -> list[dict]:
+    """The manifest's modules in build order, with a module named by its file read from that file."""
+    return [json.loads((FLATPAK / m).read_text()) if isinstance(m, str) else m for m in manifest()["modules"]]
+
+
+def module(name: str) -> dict:
+    return next(m for m in modules() if m["name"] == name)
 
 
 def test_the_manifest_names_the_app_runtime_and_command():
@@ -31,11 +41,11 @@ def test_the_manifest_asks_for_exactly_the_permissions_the_app_needs():
 
 
 def test_the_manifest_installs_the_appimage_tree_without_stripping_it():
-    module = manifest()["modules"][0]
-    assert module["build-options"]["strip"] is False
-    sources = module["sources"]
+    app = module("jewelcase")
+    assert app["build-options"]["strip"] is False
+    sources = app["sources"]
     assert any(s.get("path") == "../../dist/Jewelcase-x86_64.AppImage" for s in sources)
-    commands = " ".join(module["build-commands"])
+    commands = " ".join(app["build-commands"])
     assert "--appimage-extract" in commands and "/app/bin/jewelcase" in commands
     for s in sources:
         if "path" in s:
@@ -56,8 +66,31 @@ def test_the_desktop_file_and_metainfo_agree_on_the_id():
 
 
 def test_the_icon_is_the_apps_own_svg_installed_under_the_app_id():
-    icon = [s for s in manifest()["modules"][0]["sources"] if s.get("dest-filename") == f"{APP_ID}.svg"]
+    icon = [s for s in module("jewelcase")["sources"] if s.get("dest-filename") == f"{APP_ID}.svg"]
     assert icon and (FLATPAK / icon[0]["path"]).resolve() == ROOT / "src/jewelcase/data/jewelcase.svg"
+
+
+def test_the_manifest_builds_7zip_from_its_own_file_before_the_app_and_installs_7zz():
+    listed = manifest()["modules"]
+    assert "7zip.json" in listed
+    names = [m["name"] for m in modules()]
+    assert names.index("7zip") < names.index("jewelcase")
+    commands = " ".join(module("7zip")["build-commands"])
+    assert "/app/bin/7zz" in commands
+
+
+def test_7zip_is_built_with_rar_support_and_installs_its_licence():
+    commands = " ".join(module("7zip")["build-commands"])
+    assert "DISABLE_RAR" not in commands
+    assert "DOC/License.txt" in commands and "/app/share/licenses/7zip" in commands
+
+
+def test_every_downloaded_source_in_every_module_file_has_an_https_address_and_a_sha256():
+    downloaded = [s for m in modules() for s in m.get("sources", []) if "url" in s]
+    assert downloaded
+    for s in downloaded:
+        assert s["url"].startswith("https://"), s["url"]
+        assert re.fullmatch(r"[0-9a-f]{64}", s.get("sha256", "")), s
 
 
 def test_the_build_script_is_valid_shell_and_names_the_same_id():
@@ -77,8 +110,17 @@ def test_the_check_script_is_valid_shell_and_names_the_same_id_as_the_manifest()
 def test_the_check_script_runs_the_app_only_with_demo_and_never_adb():
     lines = [line.split("#")[0] for line in CHECK_SCRIPT.read_text().splitlines()]
     runs = [line for line in lines if "flatpak run" in line or "--command" in line]
-    assert runs and all("--demo gui --selftest" in line for line in runs), runs
+    app_runs = [line for line in runs if "--command=7zz" not in line]
+    assert app_runs and all("--demo gui --selftest" in line for line in app_runs), app_runs
     assert not any("adb" in line for line in lines)
+
+
+def test_the_check_script_packs_lists_and_unpacks_a_made_up_file_with_7zz_and_looks_for_rar():
+    text = CHECK_SCRIPT.read_text()
+    assert "--command=7zz" in text
+    for step in (" a ", " l ", " x ", " i"):
+        assert any(step in line for line in text.splitlines() if "sevenzip" in line or "7zz" in line), step
+    assert "Rar" in text and "cmp" in text
 
 
 def test_the_check_script_keeps_its_flatpak_installation_and_home_inside_the_build_folder():

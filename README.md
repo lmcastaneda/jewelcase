@@ -65,7 +65,7 @@ Fedora, Arch, and openSUSE Leap 15.6 and Tumbleweed (`packaging/check-distros.sh
 freedesktop 26.08 SDK and the AppImage built first; it writes `dist/Jewelcase.flatpak`, and
 `packaging/check-flatpak.sh` starts that bundle in a throwaway installation. The app id is
 `dev.luismcastaneda.Jewelcase`. Inside a Flatpak, settings and data live under `~/.var/app/<id>/`, adb is downloaded into
-the app's data folder, and `7z` and `chdman` are not available. Details: `packaging/flatpak/README.md`.
+the app's data folder, `7z` is inside (7-Zip, built from source) and `chdman` is not yet. Details: `packaging/flatpak/README.md`.
 
 ## First run
 
@@ -417,6 +417,9 @@ Jewelcase is free software under the [GNU General Public License](LICENSE), vers
   [libretro-database](https://github.com/libretro/libretro-database) (CC BY-SA 4.0).
 - The AppImage also carries Python, Qt for Python (PySide6, LGPL-3.0) and certifi (MPL-2.0), each
   under its own licence.
+- The Flatpak also carries 7-Zip by Igor Pavlov, under the GNU LGPL 2.1 or later; its RAR code is under
+  the LGPL with the unRAR licence restriction (it may not be used to develop a RAR-compatible archiver),
+  and a few parts (the LZFSE and Zstandard decoders, XXH64) are under BSD licences.
 
 ## Later
 

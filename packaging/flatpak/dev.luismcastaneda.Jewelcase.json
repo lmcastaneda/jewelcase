@@ -17,6 +17,7 @@
     "--talk-name=org.freedesktop.Notifications"
   ],
   "modules": [
+    "7zip.json",
     {
       "name": "jewelcase",
       "buildsystem": "simple",

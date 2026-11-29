@@ -44,3 +44,20 @@ status=$?
 echo "$out" | grep -q '^selftest ok' \
   || fail "selftest: exit $status, $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-300)"
 pass "selftest: $(echo "$out" | grep '^selftest ok')"
+
+# 7-Zip is built into the app (packaging/flatpak/7zip.json). --command looks 7zz up on the sandbox's PATH.
+# It packs, lists and unpacks a made-up file of random bytes, and must list Rar among its formats.
+sevenzip() { flatpak run --command=7zz "$APP_ID" "$@"; }
+work="$HOME/7zz"
+mkdir -p "$work/out"
+head -c 65536 /dev/urandom > "$work/made-up.bin"
+out=$(sevenzip i 2>&1) || fail "7zz: not found on the PATH inside the sandbox: $(echo "$out" | tail -1)"
+pass "7zz: $(echo "$out" | grep -m1 '^7-Zip')"
+echo "$out" | sed -n '/^Formats:/,/^$/p' | grep -qw Rar || fail "7zz: Rar is not among the formats 7zz i lists"
+pass "7zz: Rar is among its formats"
+out=$(sevenzip a -bd "$work/made-up.7z" "$work/made-up.bin" 2>&1) || fail "7zz: packing failed: $(echo "$out" | tail -1)"
+out=$(sevenzip l -ba "$work/made-up.7z" 2>&1) && echo "$out" | grep -q 'made-up\.bin$' \
+  || fail "7zz: the archive does not list made-up.bin: $(echo "$out" | tail -1)"
+out=$(sevenzip x -bd -o"$work/out" "$work/made-up.7z" 2>&1) || fail "7zz: unpacking failed: $(echo "$out" | tail -1)"
+cmp -s "$work/made-up.bin" "$work/out/made-up.bin" || fail "7zz: the unpacked file differs from the one packed"
+pass "7zz: packed, listed and unpacked a made-up file, same bytes back"
