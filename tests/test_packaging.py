@@ -4,6 +4,7 @@ import hashlib
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -187,7 +188,9 @@ def run_check_distros(tmp_path: Path, container_output: str) -> tuple[subprocess
     bin_dir.mkdir()
     (tmp_path / "out").write_text(container_output)
     podman = bin_dir / "podman"
-    podman.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/args"\ncat "{tmp_path}/out"\n')
+    # Only `run` is recorded: the script also calls `podman rm` after each run.
+    podman.write_text(f'#!/bin/sh\n[ "$1" = run ] || exit 0\nprintf "%s\\n" "$@" > "{tmp_path}/args"\n'
+                      f'cat "{tmp_path}/out"\n')
     podman.chmod(0o755)
     result = subprocess.run(["bash", str(root / "packaging/check-distros.sh"), "example/distro:1|true"],
                             env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, capture_output=True, text=True)
@@ -219,3 +222,77 @@ def test_a_distro_fails_on_a_version_not_found_and_shows_the_first_such_line(tmp
     assert "a.so: /b/usr/bin/jewelcase/_internal/libsystemd.so.0: version `LIBSYSTEMD_251' not found" \
         in result.stdout
     assert "b.so:" not in result.stdout
+
+
+# A podman whose container outlives the client: `run` starts a sleep that holds its output, records the
+# sleep under the container's name (and in a log of every sleep started) and exits at once on TERM,
+# leaving the sleep running as podman leaves the container. `rm -f --ignore <name>` kills what was
+# recorded under that name.
+STALLING_PODMAN = """#!/bin/sh
+state="{state}"
+case "$1" in
+run)
+  name=
+  while [ $# -gt 0 ]; do
+    [ "$1" = --name ] && name=$2
+    shift
+  done
+  # setsid: the container runs under conmon in its own session, out of reach of timeout's signal to
+  # its process group.
+  setsid sleep 100000 &
+  echo $! > "$state/${{name:-unnamed}}"
+  echo $! >> "$state.started"
+  # Real podman run passes TERM on to the container's sh, which ignores it, so only a KILL ends it.
+  trap '' TERM
+  wait
+  ;;
+rm)
+  for arg; do name=$arg; done
+  [ -f "$state/$name" ] && kill "$(cat "$state/$name")" 2>/dev/null
+  rm -f "$state/$name"
+  ;;
+esac
+"""
+
+
+def is_alive(pid: int) -> bool:
+    """Whether pid runs; a zombie waiting to be reaped counts as gone."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (FileNotFoundError, IndexError):
+        return False
+
+
+def test_a_container_that_stalls_past_the_timeout_ends_the_check_with_a_fail_line_and_is_removed(tmp_path):
+    (tmp_path / "packaging").mkdir()
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist/Jewelcase-x86_64.AppImage").write_bytes(b"")
+    shutil.copy(CHECK_DISTROS, tmp_path / "packaging/check-distros.sh")
+    state = tmp_path / "state"
+    state.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    podman = bin_dir / "podman"
+    podman.write_text(STALLING_PODMAN.format(state=state))
+    podman.chmod(0o755)
+    try:
+        # Two targets: a container left over from the first must not survive until the end.
+        result = subprocess.run(["bash", str(tmp_path / "packaging/check-distros.sh"),
+                                 "img|sleep 100000", "img2|sleep 100000"],
+                                env={"PATH": f"{bin_dir}:/usr/bin:/bin", "JEWELCASE_CHECK_TIMEOUT": "2"},
+                                capture_output=True, text=True, timeout=60)
+        assert result.returncode == 1, result.stdout + result.stderr
+        for image in ("img", "img2"):
+            assert re.search(rf"^{image}\s+FAIL\s+did not finish in 2 s \(package mirror\?\)$", result.stdout,
+                             re.M), result.stdout
+        assert list(state.iterdir()) == []
+        started = [int(pid) for pid in (tmp_path / "state.started").read_text().split()]
+        assert len(started) == 2
+        for pid in started:
+            deadline = time.monotonic() + 5
+            while is_alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not is_alive(pid)
+    finally:
+        for record in state.iterdir():  # what a red run left behind
+            subprocess.run(["kill", record.read_text().strip()], capture_output=True)
