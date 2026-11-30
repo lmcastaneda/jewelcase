@@ -977,6 +977,85 @@ def test_a_link_in_place_of_the_folder_is_replaced_by_a_real_folder_and_what_it_
     assert (elsewhere / "kept.txt").read_text() == "kept\n"
 
 
+OPENED = "A fix is in pull request #12. It merges by itself once the tests and the review pass."
+
+
+def open_fix(tmp_path, fail=""):
+    """Run the step that pushes the packed fix and opens the pull request, as the job does: against a bare
+    repository as origin and a clone of it as the checkout, with a stand-in for gh that answers pull
+    request 12 and fails every call that starts with `fail`. Returns the step's exit status, every call
+    it made to gh in order, and the bare repository."""
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    out = pack(work, env, base)
+    origin = tmp_path / "origin.git"
+    git(env, "clone", "-q", "--bare", str(tmp_path / "upstream"), str(origin))
+    checkout = tmp_path / "checkout"
+    git(env, "clone", "-q", str(origin), str(checkout))
+    shutil.copytree(SCRIPTS, checkout / ".github" / "scripts")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "gh").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_LOG"\n'
+                             'if [ -n "$GH_FAIL" ]; then case "$*" in "$GH_FAIL"*) exit 1 ;; esac; fi\n'
+                             'case "$1 $2" in "pr create") echo "https://github.com/someone/jewelcase/pull/12" ;; esac\n')
+    (bin_ / "gh").chmod(0o755)
+    log = tmp_path / "gh.log"
+    env = {**env, "PATH": f"{bin_}{os.pathsep}{env['PATH']}", "GH_LOG": str(log), "GH_FAIL": fail,
+           "RUNNER_TEMP": str(out.parent), "GH_TOKEN": "not-a-token", "GH_REPO": "someone/jewelcase", "NUMBER": "7"}
+    step = next(s for s in steps(workflow("fix.yml")["jobs"]["open"])
+                if s.get("name") == "Open the pull request, or hand the issue to the maintainer")
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=checkout,
+                          capture_output=True, text=True)
+    return done.returncode, log.read_text().splitlines() if log.exists() else [], origin
+
+
+def comments(calls):
+    return [c for c in calls if c.startswith("issue comment ")]
+
+
+def test_when_the_pull_request_cannot_be_opened_the_issue_is_handed_to_the_maintainer_with_a_comment_that_names_the_branch_and_the_run_fails_so_that_it_is_seen(tmp_path):
+    status, calls, origin = open_fix(tmp_path, fail="pr create")
+    assert status != 0
+    assert "issue edit 7 --remove-label claude:ready --remove-label claude:working --add-label needs-maintainer" in calls
+    assert comments(calls) == ["issue comment 7 --body Claude wrote a fix, but the pull request could not be opened. "
+                               "It is on the branch claude/issue-7 and waits for the maintainer."]
+    assert not [c for c in calls if c.startswith("workflow run")]
+    assert git(git_env(tmp_path), "ls-remote", "--heads", str(origin), "claude/issue-7")     # the branch stays
+
+
+@pytest.mark.parametrize("workflow_file", ["tests.yml", "gate.yml"])
+def test_when_the_tests_or_the_review_cannot_be_started_the_issue_and_the_pull_request_are_both_marked_for_the_maintainer_and_the_issue_stays_marked_as_taken(
+        tmp_path, workflow_file):
+    status, calls, _ = open_fix(tmp_path, fail=f"workflow run {workflow_file}")
+    assert status != 0
+    assert "issue edit 7 --remove-label claude:ready --add-label needs-maintainer" in calls
+    assert "pr edit 12 --add-label needs-maintainer" in calls
+    assert not [c for c in calls if "claude:working" in c]
+    assert comments(calls) == ["issue comment 7 --body A fix is in pull request #12, but its tests or its review "
+                               "could not be started. It waits for the maintainer."]
+
+
+@pytest.mark.parametrize("last", ["issue edit", "issue comment"])
+def test_when_only_one_of_the_last_two_calls_fails_nothing_is_handed_to_the_maintainer(tmp_path, last):
+    status, calls, _ = open_fix(tmp_path, fail=last)
+    assert status == 0
+    assert not [c for c in calls if "needs-maintainer" in c]
+    assert "issue edit 7 --remove-label claude:ready" in calls
+    assert comments(calls) == [f"issue comment 7 --body {OPENED}"]
+
+
+def test_when_everything_works_the_issue_loses_ready_stays_marked_as_taken_and_is_told_the_pull_request(tmp_path):
+    status, calls, origin = open_fix(tmp_path)
+    assert status == 0
+    assert [c for c in calls if not c.startswith("pr create ")] == [
+        "workflow run tests.yml --ref claude/issue-7",
+        "workflow run gate.yml --ref main -f pr=12",
+        "issue edit 7 --remove-label claude:ready",
+        f"issue comment 7 --body {OPENED}",
+    ]
+    assert git(git_env(tmp_path), "ls-remote", "--heads", str(origin), "claude/issue-7")
+
+
 GIVE_UP = "Give up administrator rights and check the isolation"
 
 
