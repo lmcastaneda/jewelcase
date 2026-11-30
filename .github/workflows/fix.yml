@@ -68,6 +68,11 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+    # -p: the shell takes no functions or shell options from the environment it is started with, so each
+    # step runs the commands it names.
+    defaults:
+      run:
+        shell: bash --noprofile --norc -p -eo pipefail {0}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -167,6 +172,7 @@ jobs:
           jq -r '[.[]? | select(.type == "result")] | last | .result // "no message"' \
             "$RUNNER_TEMP/claude-execution-output.json" 2>/dev/null | head -c 2000 || true
       - name: Pack what Claude made
+        id: pack
         if: always()
         run: |
           out="$RUNNER_TEMP/out"
@@ -190,7 +196,8 @@ jobs:
           done
           ls -la "$out"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: always()
+        # Handed on only when packing succeeded, so the folder holds only what that step made.
+        if: always() && steps.pack.outcome == 'success'
         with:
           name: fix
           path: ${{ runner.temp }}/out

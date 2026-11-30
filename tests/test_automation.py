@@ -825,15 +825,48 @@ def commit(env, work, name):
     return git(env, "-C", str(work), "rev-parse", "HEAD")
 
 
-def pack(work, env, base):
-    """Run the step that packs the fix writer's work, as the job does. Returns the folder it fills."""
+GITHUB_BASH = "bash --noprofile --norc -eo pipefail {0}"        # what GitHub starts for `shell: bash`
+
+
+def run_like_github(file, job_name, step, env, cwd):
+    """Run a step's script the way GitHub does: written to a file in RUNNER_TEMP and started with the shell
+    the step, its job or its workflow declares, the file in place of {0}."""
+    doc = workflow(file)
+    job = doc["jobs"][job_name]
+    shell = (step.get("shell") or job.get("defaults", {}).get("run", {}).get("shell")
+             or doc.get("defaults", {}).get("run", {}).get("shell"))
+    shell = GITHUB_BASH if shell == "bash" else shell
+    script = Path(env["RUNNER_TEMP"]) / "step.sh"
+    script.write_text(step["run"])
+    command = [word.replace("{0}", str(script)) for word in shlex.split(shell)]
+    return subprocess.run(command, env=env, cwd=cwd, capture_output=True, text=True)
+
+
+def run_pack(work, env, base):
+    """Run the step that packs the fix writer's work, as the job does. Returns how it ended and the folder
+    it fills."""
     step = next(s for s in steps(workflow("fix.yml")["jobs"]["write"]) if s.get("name") == "Pack what Claude made")
     runner = work.parent / "runner"
     runner.mkdir(exist_ok=True)               # a test may have put something there first
     env = {**env, "RUNNER_TEMP": str(runner), "GITHUB_WORKSPACE": str(work), "GITHUB_SHA": base}
-    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, cwd=work, capture_output=True, text=True)
+    return run_like_github("fix.yml", "write", step, env, work), runner / "out"
+
+
+def pack(work, env, base):
+    """Run the packing step, which must succeed. Returns the folder it fills."""
+    done, out = run_pack(work, env, base)
     assert done.returncode == 0, done.stderr
-    return runner / "out"
+    return out
+
+
+def bundle_verifies(tmp_path, bundle):
+    """Whether a clone of main accepts the bundle as one it can fetch from."""
+    env = git_env(tmp_path)
+    check = tmp_path / "check"
+    if not check.exists():
+        git(env, "clone", "-q", str(tmp_path / "upstream"), str(check))
+    return subprocess.run(["git", "-C", str(check), "bundle", "verify", "-q", str(bundle)], env=env,
+                          capture_output=True).returncode == 0
 
 
 def test_packing_the_fix_runs_nothing_the_session_left_in_the_repository(tmp_path):
@@ -975,6 +1008,86 @@ def test_a_link_in_place_of_the_folder_is_replaced_by_a_real_folder_and_what_it_
     assert (out / "fix.bundle").exists()
     assert list(elsewhere.iterdir()) == [elsewhere / "kept.txt"]
     assert (elsewhere / "kept.txt").read_text() == "kept\n"
+
+
+@pytest.mark.parametrize("name", ["env", "git", "rm", "mkdir", "mktemp", "head", "ls"])
+def test_a_shell_function_left_in_the_environment_does_not_run_when_the_fix_is_packed(tmp_path, name):
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    (work / ".fix").mkdir()
+    (work / ".fix" / "title.txt").write_text("Fix the thing\n")              # so that head is called
+    marker = tmp_path / "function-ran"
+    planted = {**env, f"BASH_FUNC_{name}%%": f'() {{ touch "{marker}"; command {name} "$@"; }}'}
+    out = pack(work, planted, base)
+    assert bundle_verifies(tmp_path, out / "fix.bundle")
+    assert not marker.exists()
+    # the function is live: a shell started the way GitHub starts `shell: bash` runs it
+    subprocess.run(["bash", "--noprofile", "--norc", "-c", f"{name} --version"], env=planted, capture_output=True)
+    assert marker.exists()
+
+
+def test_the_fix_writers_steps_start_with_a_shell_that_takes_nothing_from_the_environment():
+    job = workflow("fix.yml")["jobs"]["write"]
+    words = shlex.split(job["defaults"]["run"]["shell"])
+    flags = "".join(word[1:] for word in words if re.fullmatch(r"-[a-z]+", word))
+    assert words[0] == "bash" and words[-1] == "{0}"
+    assert "p" in flags and "e" in flags
+    assert "pipefail" in words and words[words.index("pipefail") - 1].endswith("o")
+    assert not [s.get("name") for s in steps(job) if "shell" in s]
+
+
+def test_nothing_is_handed_on_when_packing_fails(tmp_path):
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    left = tmp_path / "runner" / "out"
+    left.mkdir(parents=True)
+    (left / "fix.bundle").write_text("not this run's\n")
+    (left / "stray.txt").write_text("not this run's\n")
+    left.chmod(0o555)                                                       # cannot be emptied
+    try:
+        done, _ = run_pack(work, env, base)
+    finally:
+        left.chmod(0o755)                                                   # or pytest cannot remove it
+    assert done.returncode != 0
+    job_steps = steps(workflow("fix.yml")["jobs"]["write"])
+    packing, = [s for s in job_steps if s.get("name") == "Pack what Claude made"]
+    upload, = [s for s in job_steps if "actions/upload-artifact" in s.get("uses", "")]
+    assert packing.get("id") == "pack"
+    condition = upload.get("if", "")
+    assert "||" not in condition
+    assert "steps.pack.outcome == 'success'" in [part.strip() for part in condition.split("&&")]
+
+
+def planted_git_variable(tmp_path, name):
+    """A value for `name` that makes git leave a marker when it fetches into a repository: a hook folder
+    for its settings, or a folder of its programs where upload-pack leaves the marker and then does its
+    work. Returns the value and the marker."""
+    if name == "GIT_CONFIG_PARAMETERS":
+        hooks = tmp_path / "planted"
+        return f"'core.hookspath'='{hooks}'", planted_hook(tmp_path, hooks)
+    marker = tmp_path / "upload-pack-ran"
+    real = git(git_env(tmp_path), "--exec-path")
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "git-upload-pack").write_text(f'#!/bin/sh\ntouch "{marker}"\nexec "{real}/git-upload-pack" "$@"\n')
+    (programs / "git-upload-pack").chmod(0o755)
+    return str(programs), marker
+
+
+@pytest.mark.parametrize("name", ["GIT_CONFIG_PARAMETERS", "GIT_EXEC_PATH"])
+def test_git_gets_no_variable_from_the_environment_the_step_was_started_with(tmp_path, name):
+    work, env, base = checked_out(tmp_path)
+    commit(env, work, "fix.py")
+    value, marker = planted_git_variable(tmp_path, name)
+    planted = {**env, name: value}
+    out = pack(work, planted, base)
+    assert bundle_verifies(tmp_path, out / "fix.bundle")
+    assert not marker.exists()
+    # the variable is live: git started with it, fetching into a scratch repository, leaves the marker
+    scratch = tmp_path / "scratch.git"
+    git(env, "init", "-q", "--bare", str(scratch))
+    git(planted, "-C", str(scratch), "fetch", "-q", str(work), "HEAD:refs/heads/probe")
+    assert marker.exists()
 
 
 OPENED = "A fix is in pull request #12. It merges by itself once the tests and the review pass."
