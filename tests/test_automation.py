@@ -1056,15 +1056,18 @@ def test_when_everything_works_the_issue_loses_ready_stays_marked_as_taken_and_i
     assert git(git_env(tmp_path), "ls-remote", "--heads", str(origin), "claude/issue-7")
 
 
-GIVE_UP = "Give up administrator rights and check the isolation"
+GIVE_UP = "Give up sudo, docker and write access to system folders, and check the isolation"
 
 
-def give_up_rights(tmp_path, sudo_works=False, docker_answers=False, bwrap_sees="/proc/1"):
-    """Run the step that gives up administrator rights and checks the isolation, with stand-ins for sudo,
-    docker and bwrap and nothing else on the PATH, so that nothing on this machine is changed. The
-    stand-ins answer as the machine would once the step has done its part: whether sudo still works,
-    whether docker still answers, and what a process started with bwrap sees in /proc (None: bwrap
-    fails). Returns the step's exit status, what it printed, and every call it made to them in order."""
+def give_up_rights(tmp_path, sudo_works=False, docker_answers=False, bwrap_sees="/proc/1", writable=None,
+                   find_denied=False):
+    """Run the step that gives up sudo, docker and write access to system folders and checks the
+    isolation, with stand-ins for sudo, docker, bwrap and find and nothing else on the PATH, so that
+    nothing on this machine is changed. The stand-ins answer as the machine would once the step has done
+    its part: whether sudo still works, whether docker still answers, what a process started with bwrap
+    sees in /proc (None: bwrap fails), and the first path find reports as writable (None: none). With
+    find_denied, find meets a folder it cannot read: it complains on stderr, prints nothing and fails.
+    Returns the step's exit status, what it printed, and every call it made to them in order."""
     step = next((s for s in steps(workflow("fix.yml")["jobs"]["write"]) if s.get("name") == GIVE_UP), None)
     assert step, f"the job has no step {GIVE_UP!r}"
     bin_ = tmp_path / "bin"
@@ -1073,13 +1076,16 @@ def give_up_rights(tmp_path, sudo_works=False, docker_answers=False, bwrap_sees=
         "sudo": 'if [ "$*" = "-n true" ]; then [ "$SUDO_WORKS" = yes ]; exit; fi',
         "docker": '[ "$DOCKER_ANSWERS" = yes ]',
         "bwrap": '[ -n "$BWRAP_SEES" ] || exit 1\necho "$BWRAP_SEES"',
+        "find": 'if [ "$FIND_DENIED" = yes ]; then echo "find: /etc/x: Permission denied" >&2; exit 1; fi\n'
+                '[ -z "$FIND_SAYS" ] || echo "$FIND_SAYS"',
     }
     for name, body in stand_ins.items():
         (bin_ / name).write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> "$CALLS"\n{body}\n')
         (bin_ / name).chmod(0o755)
     calls = tmp_path / "calls.log"
     env = {"PATH": str(bin_), "CALLS": str(calls), "SUDO_WORKS": "yes" if sudo_works else "no",
-           "DOCKER_ANSWERS": "yes" if docker_answers else "no", "BWRAP_SEES": bwrap_sees or ""}
+           "DOCKER_ANSWERS": "yes" if docker_answers else "no", "BWRAP_SEES": bwrap_sees or "",
+           "FIND_SAYS": writable or "", "FIND_DENIED": "yes" if find_denied else "no"}
     bash = shutil.which("bash")               # found here: the step's PATH holds only the stand-ins
     assert bash
     done = subprocess.run([bash, "-eo", "pipefail", "-c", step["run"]], env=env, cwd=tmp_path,
@@ -1090,26 +1096,26 @@ def give_up_rights(tmp_path, sudo_works=False, docker_answers=False, bwrap_sees=
 def test_the_fix_writer_does_not_start_while_sudo_still_works(tmp_path):
     status, printed, _ = give_up_rights(tmp_path, sudo_works=True)
     assert status != 0
-    assert len(printed.splitlines()) == 3, printed          # one line per check, and every check is made
+    assert len(printed.splitlines()) == 4, printed          # one line per check, and every check is made
 
 
 def test_the_fix_writer_does_not_start_while_docker_still_answers(tmp_path):
     status, printed, _ = give_up_rights(tmp_path, docker_answers=True)
     assert status != 0
-    assert len(printed.splitlines()) == 3, printed
+    assert len(printed.splitlines()) == 4, printed
 
 
 @pytest.mark.parametrize("seen", ["/proc/1 /proc/2 /proc/731 /proc/4096", None])
 def test_the_fix_writer_does_not_start_when_bubblewrap_cannot_give_a_process_its_own_pid_namespace(tmp_path, seen):
     status, printed, _ = give_up_rights(tmp_path, bwrap_sees=seen)
     assert status != 0
-    assert len(printed.splitlines()) == 3, printed
+    assert len(printed.splitlines()) == 4, printed
 
 
 def test_the_fix_writer_starts_when_sudo_and_docker_are_gone_and_bubblewrap_works(tmp_path):
     status, printed, calls = give_up_rights(tmp_path)
     assert status == 0, printed
-    assert len(printed.splitlines()) == 3, printed
+    assert len(printed.splitlines()) == 4, printed
     # docker is made unusable while sudo still works, then sudo goes, and only then is anything checked
     docker_off = next(i for i, c in enumerate(calls) if c.startswith("sudo ") and "docker" in c)
     sudo_off = next(i for i, c in enumerate(calls) if c.startswith("sudo ") and "sudo" in c[len("sudo "):])
@@ -1118,6 +1124,28 @@ def test_the_fix_writer_starts_when_sudo_and_docker_are_gone_and_bubblewrap_work
     assert "docker info" in calls[first_check:], calls
     bwrap, = [c for c in calls if c.startswith("bwrap ")]
     assert "--unshare-pid" in bwrap, bwrap
+    # group and other lose write under /usr while sudo still works; what this user may write is asked
+    # only once sudo is gone, over /usr and /etc
+    assert calls.index("sudo chmod -R go-w /usr") < sudo_off, calls
+    find, = [i for i, c in enumerate(calls) if c.startswith("find ")]
+    assert sudo_off < find, calls
+    args = calls[find].split()
+    assert "/usr" in args and "/etc" in args and "-writable" in args, calls[find]
+    assert printed.splitlines()[-1] == "system folders: none writable", printed
+
+
+def test_the_fix_writer_does_not_start_while_a_system_folder_is_still_writable(tmp_path):
+    status, printed, _ = give_up_rights(tmp_path, writable="/usr/local/bin")
+    assert status != 0
+    assert len(printed.splitlines()) == 4, printed
+    assert "system folders: /usr/local/bin is writable" in printed.splitlines(), printed
+
+
+def test_a_folder_the_check_cannot_read_neither_stops_it_nor_counts_as_writable(tmp_path):
+    status, printed, _ = give_up_rights(tmp_path, find_denied=True)
+    assert status == 0, printed
+    assert len(printed.splitlines()) == 4, printed
+    assert printed.splitlines()[-1] == "system folders: none writable", printed
 
 
 def test_the_check_is_the_last_step_before_claudes_and_nothing_after_it_calls_sudo():
