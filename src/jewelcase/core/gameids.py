@@ -18,9 +18,13 @@ from typing import Callable
 from .db import Store
 
 SECTOR = 2048
+FRAME = 2448                            # a sector of a CD-type CHD: 2352 bytes of sector, then 96 of subcode
+CD_DATA_AT = (0, 8, 16, 24)             # where a sector's data sits in a frame: as 2048 or plain .iso, MODE2/2336,
+                                        # MODE1/2352, MODE2/2352 (how PlayStation and PS2 CDs are dumped)
 MAX_DIR = 64 * 1024                     # a root folder bigger than this is not a game disc
 MAX_FILE = 4096                         # SYSTEM.CNF and UMD_DATA.BIN are tiny; read no more than this
 TIMEOUT = 60
+_DESCRIPTOR = b"\x01CD001"              # how an ISO 9660 volume descriptor starts, at sector 16
 
 # system folder -> file extensions that can be read for an ID
 READABLE = {
@@ -69,7 +73,7 @@ def normalise(text: str) -> str:
 def _iso_file(read_at: ReadAt, name: str) -> bytes | None:
     """The start of one file in the root folder of an ISO 9660 image, or None."""
     head = read_at(16 * SECTOR, SECTOR)
-    if len(head) < 190 or head[:6] != b"\x01CD001":
+    if len(head) < 190 or head[:6] != _DESCRIPTOR:
         return None
     extent, size = struct.unpack_from("<II", head, 156 + 2)[0], struct.unpack_from("<I", head, 156 + 10)[0]
     if not 0 < size <= MAX_DIR:
@@ -100,17 +104,12 @@ def _file_reader(path: Path) -> ReadAt:
     return read_at
 
 
-def _chd_reader(path: Path, scratch: Path) -> ReadAt | None:
-    """Reads a byte range of a DVD-type CHD by having chdman extract only that range."""
-    exe = _chdman()
-    if not exe:
-        raise Unreadable("chdman is not installed")
-    out = scratch / "range.bin"
-
-    def read_at(offset: int, length: int) -> bytes:
+def _chd_range(exe: str, command: str, path: Path, out: Path) -> ReadAt:
+    """One byte range of a CHD, extracted by `chdman <command>` and nothing more."""
+    def extract(offset: int, length: int) -> bytes:
         out.unlink(missing_ok=True)
         try:
-            done = subprocess.run([exe, "extractdvd", "-i", str(path), "-o", str(out), "-f",
+            done = subprocess.run([exe, command, "-i", str(path), "-o", str(out), "-f",
                                    "-isb", str(offset), "-ib", str(length)], stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
@@ -118,7 +117,48 @@ def _chd_reader(path: Path, scratch: Path) -> ReadAt | None:
         if done.returncode != 0 or not out.exists():
             raise Unreadable("chdman could not read the range")
         return out.read_bytes()[:length]
-    return read_at
+    return extract
+
+
+def _knowing_the_descriptor(read_at: ReadAt, head: bytes) -> ReadAt:
+    """read_at, answering the volume descriptor's sector from what was already read instead of reading it twice."""
+    def read(offset: int, length: int) -> bytes:
+        return head[:length] if offset == 16 * SECTOR and length <= len(head) else read_at(offset, length)
+    return read
+
+
+def _chd_reader(path: Path, scratch: Path) -> ReadAt | None:
+    """Reads byte ranges of the ISO 9660 disc in a CHD by having chdman extract only those, or None when chdman
+    read the CHD and it holds no such disc. Raises Unreadable when chdman is missing or cannot read it.
+
+    A DVD-type CHD is the disc's 2048-byte sectors as they are. A CD-type CHD is frames: each sector in full, then
+    its subcode, with the sector's data at an offset that depends on what the track was made from. Which kind it
+    is shows by where the volume descriptor turns up."""
+    exe = _chdman()
+    if not exe:
+        raise Unreadable("chdman is not installed")
+    out = scratch / "range.bin"
+    dvd = _chd_range(exe, "extractdvd", path, out)
+    try:
+        head = dvd(16 * SECTOR, SECTOR)
+    except Unreadable:                      # not a DVD-type CHD, or not a CHD: the CD way tells which
+        head = b""
+    if head[:6] == _DESCRIPTOR:
+        return _knowing_the_descriptor(dvd, head)
+    frames = _chd_range(exe, "extractraw", path, out)
+    frame = frames(16 * FRAME, FRAME)
+    at = next((at for at in CD_DATA_AT if frame[at:at + 6] == _DESCRIPTOR), None)
+    if at is None:
+        return None
+
+    def read_at(offset: int, length: int) -> bytes:
+        if length <= 0:
+            return b""
+        first, last = offset // SECTOR, (offset + length - 1) // SECTOR
+        raw = frames(first * FRAME, (last - first + 1) * FRAME)
+        data = b"".join(raw[i + at:i + at + SECTOR] for i in range(0, len(raw), FRAME))
+        return data[offset - first * SECTOR:][:length]
+    return _knowing_the_descriptor(read_at, frame[at:at + SECTOR])
 
 
 # ---------------------------------------------------------------- what each system keeps in its files
@@ -186,7 +226,8 @@ def read_id(path: Path, system: str) -> str | None:
     with open(path, "rb"):                                  # a missing or unreadable file is an error here
         pass
     with tempfile.TemporaryDirectory(prefix="jewelcase-id-") as scratch:
-        data = _iso_file(_chd_reader(path, Path(scratch)), file)
+        read_at = _chd_reader(path, Path(scratch))
+        data = _iso_file(read_at, file) if read_at else None
     return parse(data) if data else None
 
 

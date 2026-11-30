@@ -1,10 +1,13 @@
 """Saves named by a game ID are linked to the game: in the restore menu's lookup, the Saves page and the CLI."""
+import os
+import shutil
+
 import pytest
 
 from jewelcase.core import gameids, saves
 from jewelcase.core.demo import make_demo
 from jewelcase.core.session import open_session
-from gameimages import ps2_disc
+from gameimages import cd_chd, ps2_disc
 
 from test_saves_cli import Cli
 
@@ -49,6 +52,20 @@ def test_the_save_state_named_by_the_games_id_belongs_to_the_game_and_the_game_i
     saves.find_items(session, *GAME)
     assert seen.count("Wrath of Kings (USA).iso") == 1
     assert saves.find_items(session, "ps2", "Clockwork Citadel (USA)") == []      # other games do not get it
+
+
+@pytest.mark.skipif(not shutil.which("chdman"), reason="chdman not installed")
+def test_a_save_state_named_by_the_id_of_a_game_kept_as_a_cd_chd_belongs_to_the_game(demo, tmp_path):
+    folder = demo / "library" / "ps2"
+    (folder / "Wrath of Kings (USA).iso").unlink()
+    os.replace(cd_chd(tmp_path / "build", ps2_disc()), folder / "Wrath of Kings (USA).chd")
+    s = open_session(demo_dir=demo)
+    s.connect()
+    s.refresh()
+    assert saves.backup(s).complete
+    found = saves.find_items(s, *GAME)
+    assert [(i.key, i.kind) for i in found] == [(STATE, "state")]
+    assert found[0].game == GAME and found[0].shape == "game"
 
 
 def test_the_saves_page_names_the_game_beside_an_id_named_save_and_leaves_other_saves_alone(session):

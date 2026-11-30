@@ -7,7 +7,7 @@ S = "SER1"
 
 
 def test_schema_version_recorded():
-    assert Store(":memory:").schema_version() == 3
+    assert Store(":memory:").schema_version() == 4
 
 
 def test_lib_files_replace_and_list():
@@ -70,7 +70,7 @@ def test_version_1_database_is_upgraded(tmp_path):
     db.commit()
     db.close()
     st = Store(f)
-    assert st.schema_version() == 3
+    assert st.schema_version() == 4
     assert st.dev_hash("S", "ps2", "A.chd", 10, 500) is None     # an old hash has no time: checked again
     st.set_dev_hash("S", "ps2", "A.chd", 10, 500, "bb")
     assert st.dev_hash("S", "ps2", "A.chd", 10, 500) == "bb"
@@ -187,8 +187,29 @@ def test_version_2_database_gains_the_save_tables(tmp_path):
     db.commit()
     db.close()
     st = Store(f)
-    assert st.schema_version() == 3 and st.stats(S)[("ps2", "A")].plays == 3
+    assert st.schema_version() == 4 and st.stats(S)[("ps2", "A")].plays == 3
     assert st.save_files(S) == [] and st.last_save_run(S) is None
+
+
+def test_a_chd_remembered_as_having_no_id_is_asked_again_after_the_upgrade_and_only_once(tmp_path):
+    import sqlite3
+    f = tmp_path / "v3.db"
+    st = Store(f)
+    st.set_lib_game_id("ps2", "A.chd", 10, 111, "")
+    st.set_lib_game_id("ps2", "B.iso", 20, 222, "")
+    st.set_lib_game_id("ps2", "C.chd", 30, 333, "SLUS-20312")
+    st.set_lib_game_id("psp", "D.CHD", 40, 444, "")
+    st.close()
+    db = sqlite3.connect(f)
+    db.execute("PRAGMA user_version = 3")
+    db.commit()
+    db.close()
+    st = Store(f)
+    assert st.lib_game_id("ps2", "A.chd", 10, 111) is None and st.lib_game_id("psp", "D.CHD", 40, 444) is None
+    assert st.lib_game_id("ps2", "B.iso", 20, 222) == "" and st.lib_game_id("ps2", "C.chd", 30, 333) == "SLUS-20312"
+    st.set_lib_game_id("ps2", "A.chd", 10, 111, "")
+    st.close()
+    assert Store(f).lib_game_id("ps2", "A.chd", 10, 111) == ""
 
 
 def test_save_rows_roundtrip():

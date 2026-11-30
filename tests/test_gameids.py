@@ -8,7 +8,7 @@ import tempfile
 import pytest
 
 from jewelcase.core import gameids
-from gameimages import SECTOR, ps2_disc, psp_disc, tiny_iso
+from gameimages import FRAME, SECTOR, cd_chd, music, ps2_disc, psp_disc, tiny_iso
 
 NEEDS_CHDMAN = pytest.mark.skipif(not shutil.which("chdman"), reason="chdman not installed")
 
@@ -101,6 +101,50 @@ def test_a_psp_dvd_chd_gives_its_id(tmp_path):
     assert gameids.read_id(tmp_path / "game.chd", "psp") == "ULUS10509"
 
 
+def chdman_spy(tmp_path, monkeypatch):
+    """Puts a wrapper in front of chdman that writes down each call; returns the log file."""
+    log = tmp_path / "chdman.log"
+    wrapper = tmp_path / "chdman-spy"
+    wrapper.write_text(f"#!{sys.executable}\nimport os, sys\nopen({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                       f"os.execv({shutil.which('chdman')!r}, ['chdman'] + sys.argv[1:])\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setattr(gameids, "_chdman", lambda: str(wrapper))
+    return log
+
+
+@NEEDS_CHDMAN
+def test_a_cd_chd_of_a_ps2_disc_gives_its_id_whatever_the_track_was_made_from(tmp_path):
+    for track in ("MODE2/2352", "MODE1/2352", "MODE1/2048", "iso"):
+        chd = cd_chd(tmp_path / track.replace("/", "-"), ps2_disc(), track)
+        assert gameids.read_id(chd, "ps2") == "SLUS-20312", track
+
+
+@NEEDS_CHDMAN
+def test_a_cd_chd_of_a_psp_disc_gives_its_id(tmp_path):
+    assert gameids.read_id(cd_chd(tmp_path, psp_disc(), "MODE1/2048"), "psp") == "ULUS10509"
+
+
+@NEEDS_CHDMAN
+def test_a_cd_chd_with_a_music_track_after_the_game_gives_its_id(tmp_path):
+    assert gameids.read_id(cd_chd(tmp_path, ps2_disc(), audio=music()), "ps2") == "SLUS-20312"
+
+
+@NEEDS_CHDMAN
+def test_a_cd_chd_is_read_a_few_frames_at_a_time_and_never_unpacked(tmp_path, monkeypatch):
+    chd = cd_chd(tmp_path / "disc", ps2_disc() + bytes(200 * SECTOR), audio=music())
+    log = chdman_spy(tmp_path, monkeypatch)
+    assert gameids.read_id(chd, "ps2") == "SLUS-20312"
+    calls = log.read_text().splitlines()
+    assert calls and not [c for c in calls if c.startswith("extractcd")] and all("-ib " in c for c in calls)
+    assert sum(int(c.split("-ib ")[1].split()[0]) for c in calls) <= 16 * FRAME
+
+
+@NEEDS_CHDMAN
+def test_a_cd_chd_that_holds_no_game_id_gives_none_and_is_not_an_error(tmp_path):
+    assert gameids.read_id(cd_chd(tmp_path / "readme", tiny_iso({"README.TXT": b"hi"})), "ps2") is None
+    assert gameids.read_id(cd_chd(tmp_path / "music", b"", audio=music()), "ps2") is None
+
+
 def test_a_chd_without_chdman_cannot_be_read(tmp_path, monkeypatch):
     monkeypatch.setattr(gameids, "_chdman", lambda: None)
     with pytest.raises(gameids.Unreadable):
@@ -167,6 +211,19 @@ def test_a_game_without_an_id_is_remembered_as_that_and_not_read_again(world, sp
     spy.clear()
     assert gameids.read_missing(world.library, world.store, world.rows(), {"ps2"}) == 0 and spy == []
     assert all(r.stem != "Plain (USA)" for refs in gameids.known(world.library, world.store, world.rows()).values() for r in refs)
+
+
+@NEEDS_CHDMAN
+def test_a_cd_chd_in_the_library_is_read_once_and_its_id_is_remembered(world, spy, tmp_path):
+    os.replace(cd_chd(tmp_path / "build", ps2_disc()), world.lib_root / "ps2" / "Wrath (USA).chd")
+    world.refresh()
+    rows = world.rows()
+    assert gameids.read_missing(world.library, world.store, rows, {"ps2"}) >= 1
+    assert spy.count("Wrath (USA).chd") == 1
+    found = gameids.known(world.library, world.store, rows)
+    assert [(r.system, r.stem, r.display) for r in found["SLUS20312"]] == [("ps2", "Wrath (USA)", "SLUS-20312")]
+    spy.clear()
+    assert gameids.read_missing(world.library, world.store, rows, {"ps2"}) == 0 and spy == []
 
 
 def test_archives_and_games_only_on_the_handheld_are_not_opened(world, spy):
