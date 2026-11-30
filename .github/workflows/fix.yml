@@ -38,7 +38,8 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: read
+      pull-requests: write   # hand a stuck fix to the maintainer: label, comment, take auto-merge back
+      statuses: read         # whether its tests failed
     outputs:
       number: ${{ steps.pick.outputs.number }}
     steps:

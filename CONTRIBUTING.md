@@ -33,6 +33,8 @@ A pull request merges without a person only if every one of these holds:
 The rules are a script with tests of its own (`.github/scripts/merge_gate.py`,
 `tests/test_automation.py`), and the check always runs from `main`, so a pull request cannot change the
 rules that judge it. If any rule fails, the pull request is labelled `needs-maintainer` and stays open.
+A fix whose tests fail, or that has not merged three hours after it was opened, is labelled the same way
+and gets a comment that says why.
 Any later change to such a pull request takes the approval back until it has been reviewed again.
 
 ## You open a pull request
