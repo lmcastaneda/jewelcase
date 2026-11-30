@@ -247,13 +247,29 @@ jobs:
           printf '\n\nFixes #%s\n\nWritten by Claude for issue #%s. It merges by itself only if the tests and an independent review pass.\n' \
             "$NUMBER" "$NUMBER" >> "$RUNNER_TEMP/body.md"
 
-          url=$(gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md")
+          # From here on the fix is pushed, so a failure is the automation's own: the issue is handed to the
+          # maintainer and the run ends red so that it is seen.
+          if ! url=$(gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"); then
+            echo "The pull request could not be opened."
+            gh issue edit "$NUMBER" --remove-label claude:ready --remove-label claude:working \
+              --add-label needs-maintainer
+            gh issue comment "$NUMBER" --body "Claude wrote a fix, but the pull request could not be opened. It is on the branch $branch and waits for the maintainer."
+            exit 1
+          fi
           pr="${url##*/}"
           # GitHub holds the tests of a pull request that a workflow opened until a person approves them,
           # so start them here; that run reports its result as the status main requires.
           # The gate is started the same way.
-          gh workflow run tests.yml --ref "$branch"
-          gh workflow run gate.yml --ref main -f pr="$pr"
-          gh issue edit "$NUMBER" --remove-label claude:ready
+          if ! gh workflow run tests.yml --ref "$branch" || ! gh workflow run gate.yml --ref main -f pr="$pr"; then
+            echo "The tests or the review of pull request #$pr could not be started."
+            # claude:working stays, so that the issue is closed if the maintainer merges the fix
+            gh issue edit "$NUMBER" --remove-label claude:ready --add-label needs-maintainer
+            gh pr edit "$pr" --add-label needs-maintainer
+            gh issue comment "$NUMBER" --body "A fix is in pull request #$pr, but its tests or its review could not be started. It waits for the maintainer."
+            exit 1
+          fi
+          # the fix is on its way whatever these two do
+          gh issue edit "$NUMBER" --remove-label claude:ready || echo "claude:ready could not be taken off."
           gh issue comment "$NUMBER" \
-            --body "A fix is in pull request #$pr. It merges by itself once the tests and the review pass."
+            --body "A fix is in pull request #$pr. It merges by itself once the tests and the review pass." \
+            || echo "The issue could not be told about pull request #$pr."
