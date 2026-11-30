@@ -4,8 +4,9 @@
 #          can read the repository and nothing else, and cannot push, comment or open anything. What
 #          it made leaves as a bundle of commits. The token is kept from the code it runs by three
 #          things: the programs Claude starts get an environment without it, they run in a PID
-#          namespace of their own, and the job has given up its administrator rights. The last two
-#          are checked before Claude starts, and Claude does not start without them.
+#          namespace of their own, and the job has given up sudo, docker and its write access to the
+#          system's folders. The last two are checked before Claude starts, and Claude does not start
+#          without them.
 #   open   pushes that bundle as a branch and opens the pull request (no Claude, runs none of the code),
 #          then starts the tests and the gate on it. Whether it merges is the gate's decision.
 # Started by triage for a single issue, and every six hours for anything left over.
@@ -87,13 +88,16 @@ jobs:
           uv sync --frozen
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      - name: Give up administrator rights and check the isolation
-        # Claude's step, the only one handed the token, starts only if sudo and docker are out of reach
-        # and bubblewrap gives a process a PID namespace of its own. No step after this one uses sudo.
+      - name: Give up sudo, docker and write access to system folders, and check the isolation
+        # Claude's step, the only one handed the token, starts only if sudo and docker are out of reach,
+        # this user can write nothing in the system's folders, and bubblewrap gives a process a PID
+        # namespace of its own. No step after this one uses sudo.
         run: |
           # docker is reached through its service, not only through a group: every step keeps the
           # groups the runner started with
           sudo systemctl stop docker.socket docker.service || true
+          # only each file's owner may write under /usr; a recursive chmod leaves links alone
+          sudo chmod -R go-w /usr || true
           # sudo works only while it is setuid root, whichever rule grants it to this user
           sudo chmod u-s /usr/bin/sudo || true
           missing=0
@@ -105,6 +109,11 @@ jobs:
             2>/dev/null || true)"
           if [ "$seen" = "/proc/1" ]; then echo "bubblewrap: a process sees only itself"
           else echo "bubblewrap: a process does not get a PID namespace of its own"; missing=1; fi
+          # asked the way the kernel answers this user; a folder it cannot read makes find fail, so
+          # what it printed decides, not how it ended
+          writable="$(find /usr /etc -xdev ! -type l -writable -print -quit 2>/dev/null || true)"
+          if [ -z "$writable" ]; then echo "system folders: none writable"
+          else echo "system folders: $writable is writable"; missing=1; fi
           exit "$missing"
       - name: Claude writes the fix
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
