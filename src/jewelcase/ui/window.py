@@ -614,6 +614,10 @@ class MainWindow(QMainWindow):
             act = menu.addAction(f"Copy {hig.title_case(plural(len(only), 'game'))} to Library",
                                  lambda: self.controller.copy_to_library(only))
             act.setEnabled(self.controller.connected and not self.controller.job_running)
+        if self.offers_removal(keys):
+            menu.addSeparator()
+            act = menu.addAction("Remove from Library…", lambda: self.ask_remove_from_library(keys[0]))
+            act.setEnabled(not self.controller.job_running and self.controller.session.library.online)
         smaller = self.controller.convertible(keys)
         for form in dict.fromkeys(f for _, f in smaller):       # a disc image the library could keep smaller
             if not any(a.isSeparator() for a in menu.actions()[-1:]):
@@ -643,6 +647,42 @@ class MainWindow(QMainWindow):
         library = self.controller.session.library
         return [r.key for r in self.games_model.rows
                 if r.key in wanted and r.on_device and catalog.files_missing_from_library(r, library)]
+
+    def offers_removal(self, keys) -> bool:
+        """Remove from Library is offered for exactly one game, and only one the library has files of."""
+        return len(keys) == 1 and any(r.key == keys[0] and r.in_library for r in self.games_model.rows)
+
+    def ask_remove_from_library(self, key: tuple[str, str]) -> None:
+        """Show what removing the game deletes; only Remove from Library in that dialog deletes it."""
+        from . import dialogs
+        from ..core.removal import RemovalError, preview_removal
+        try:
+            removal = preview_removal(self.controller.session, *key)
+        except RemovalError as e:
+            self._show_removal_problem(key[1], f"{e} Nothing was changed.")
+            return
+        dlg = dialogs.build_remove_from_library_dialog(self, removal)
+        dlg.accepted.connect(lambda: self._remove_from_library(key))
+        self._remove_dialog = dlg
+        dlg.open()
+
+    def _remove_from_library(self, key: tuple[str, str]) -> None:
+        from ..core.removal import RemovalError
+        try:
+            done = self.controller.remove_from_library(key)
+        except RemovalError as e:
+            self._show_removal_problem(key[1], f"{e} Nothing was changed.")
+            return
+        if done.problem:
+            self._show_removal_problem(key[1], done.problem, done.remaining)
+        else:
+            self.toast.show_message(f"Removed {key[1]} from the library.")
+
+    def _show_removal_problem(self, stem: str, problem: str, remaining: list | None = None) -> None:
+        from . import dialogs
+        dlg = dialogs.build_removal_problem_dialog(self, stem, problem, remaining)
+        self._remove_problem = dlg
+        dlg.open()
 
     def closeEvent(self, event) -> None:
         """Closing never loses work: a running sync, import or conversion finishes in the background, then the app quits."""

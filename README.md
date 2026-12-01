@@ -13,6 +13,8 @@ tried it on their own handheld; they wrote none of the code. [How it was built](
 
 - **Games** — one list of everything in your library and on the device, with size, play count, play
   time and last played. A tick means "should be on the device". Tick and untick, review, Sync.
+  **Remove from Library…** in a game's menu deletes its library files once you confirm; it cannot be
+  undone, and the copy on the handheld is not touched.
 - **Posters** — the same games as a grid of box covers instead of a list (the two buttons beside the
   search field, or Ctrl+1 and Ctrl+2), and a small cover at the start of each row in the list. Ticking,
   selecting, searching and the menu work the same in both. A system's page is headed by the system's image.
