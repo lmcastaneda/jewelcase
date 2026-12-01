@@ -8,13 +8,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .catalog import device_units
+from .sync import Busy, job_lock
 
 if TYPE_CHECKING:
     from .session import Session
 
 
 class RemovalError(Exception):
-    """The game cannot be removed; nothing was changed. The message says why, in a sentence."""
+    """The game cannot be removed; nothing was changed. The message says why, in a sentence.
+
+    When another job holds the library, the Busy it raised is the cause (``__cause__``)."""
 
 
 @dataclass(frozen=True)
@@ -65,10 +68,22 @@ def preview_removal(session: Session, system: str, stem: str) -> Removal:
 def remove_from_library(session: Session, system: str, stem: str) -> Removal:
     """Delete the game's library files, forget them, and clear its tick.
 
+    It runs under the lock a sync takes: a sync proves a library copy and only later deletes the handheld
+    one, so a removal in between would lose the game from both. While another job holds the lock it is
+    refused, with nothing changed.
+
     Every file is checked first: anything that is not an ordinary file (a folder, a link) stops the
     removal before a single file is deleted. A file that then fails to delete stops it too; the files
     already gone are forgotten, the rest stay in the library, and the tick is kept.
     """
+    try:
+        with job_lock(session.data_dir):
+            return _remove(session, system, stem)
+    except Busy as e:
+        raise RemovalError(str(e)) from e
+
+
+def _remove(session: Session, system: str, stem: str) -> Removal:
     removal = preview_removal(session, system, stem)
     for path in removal.files:
         try:

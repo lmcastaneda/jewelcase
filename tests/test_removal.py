@@ -9,6 +9,7 @@ from jewelcase.core.db import Store
 from jewelcase.core.library import Library
 from jewelcase.core.removal import RemovalError, preview_removal, remove_from_library
 from jewelcase.core.session import Session
+from jewelcase.core.sync import job_lock
 
 from conftest import write_tree
 
@@ -109,6 +110,42 @@ def test_after_removal_the_handheld_still_holds_the_game_and_plan_does_not_remov
     assert device_files(world) == before
     assert row(s, "ps2", GOW).state == "device_only"
     assert s.plan().removes == [] and not s.plan().skipped
+
+
+def test_the_tick_is_cleared_for_every_handheld_jewelcase_knows(s):
+    s.store.set_meta("OTHER-HANDHELD", "name", "the other one")
+    s.store.set_wanted("OTHER-HANDHELD", "ps2", CH, True)
+    s.store.set_wanted(s.serial, "ps2", CH, True)
+    remove_from_library(s, "ps2", CH)
+    assert ("ps2", CH) not in s.store.wanted("OTHER-HANDHELD")
+    assert ("ps2", CH) not in s.store.wanted(s.serial)
+
+
+def test_a_removal_while_another_job_holds_the_library_changes_nothing_and_says_why(s, world):
+    s.store.set_wanted(s.serial, "ps2", CH, True)
+    files, rows, ticks = library_files(world), s.store.lib_files("ps2"), s.store.wanted(s.serial)
+    with job_lock(s.data_dir):
+        with pytest.raises(RemovalError, match="busy with the library"):
+            remove_from_library(s, "ps2", CH)
+    assert library_files(world) == files and s.store.lib_files("ps2") == rows and s.store.wanted(s.serial) == ticks
+
+
+def test_a_removal_tried_during_a_sync_that_takes_the_game_off_the_handheld_leaves_it_in_one_place(s, world):
+    s.store.set_wanted(s.serial, "ps2", GOW, False)         # the sync takes it off the handheld
+    refused = []
+
+    def remove_mid_sync(p):
+        if p.kind in ("capture", "gamelist") and p.state == "running":
+            try:
+                remove_from_library(s, "ps2", GOW)
+            except RemovalError as e:
+                refused.append(str(e))
+    runner = s.runner(on_progress=remove_mid_sync)
+    runner.run(runner.start(s.plan()))
+    assert refused and all("busy with the library" in e for e in refused)
+    in_library = f"ps2/{GOW}.chd" in library_files(world)
+    on_handheld = any(GOW in name for name in device_files(world))
+    assert in_library or on_handheld
 
 
 def test_removing_it_again_says_it_is_not_in_the_library_and_changes_nothing(s, world):

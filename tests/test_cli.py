@@ -437,6 +437,16 @@ def test_remove_from_library_of_an_unknown_game_is_refused(capsys, demo):
     assert code == 2 and "No such game: ps2/No Such Game (USA)" in out
 
 
+def test_remove_from_library_while_another_job_holds_the_library_is_refused_and_deletes_nothing(capsys, demo):
+    from jewelcase.core.session import open_session
+    from jewelcase.core.sync import job_lock
+    run(capsys, demo, "remove-from-library", LQ9)               # makes the demo
+    with job_lock(open_session(demo_dir=demo).data_dir):
+        code, out = run(capsys, demo, "remove-from-library", LQ9, "--yes")
+    assert code == 2 and "busy with the library" in out and out.rstrip().endswith("Nothing was changed.")
+    assert len(list((demo / "library/psx").glob("Lantern Quest IX*"))) == 4
+
+
 def test_remove_from_library_that_stops_part_way_says_what_is_left_and_exits_non_zero(capsys, demo, monkeypatch):
     import os
 
