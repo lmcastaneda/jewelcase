@@ -1097,6 +1097,16 @@ class Controller(QObject):
         if rows:
             self._run_job(lambda runner: runner.copy_to_library(rows))
 
+    def remove_from_library(self, key: tuple[str, str]):
+        """Delete one game's files from the library (the core decides which), then show the list without them.
+
+        Returns the core's Removal; raises RemovalError when nothing was changed."""
+        from ..core import removal
+        try:
+            return removal.remove_from_library(self.session, *key)
+        finally:
+            self._reload()
+
     def stop_job(self, mode: str = "pause") -> None:
         if self.runner:
             self.runner.stop(mode)

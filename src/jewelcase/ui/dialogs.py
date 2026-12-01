@@ -627,6 +627,24 @@ def confirm_factory_version(parent, name: str) -> bool:
     return dlg.clicked_role == "destructive"
 
 
+def build_remove_from_library_dialog(parent, removal):
+    """Asks before a game's library files are deleted; there is no Undo, so this is the whole safety."""
+    dlg = hig.MessageDialog(parent, f"Remove “{removal.stem}” from the library?", " ".join(removal.sentences()))
+    dlg.add_button("Cancel", "cancel")
+    dlg.add_button("Remove from Library", "destructive")
+    return dlg
+
+
+def build_removal_problem_dialog(parent, stem: str, problem: str, remaining: list | None = None):
+    """Why a game is still in the library, and which of its files are left there."""
+    text = problem
+    if remaining:
+        text += "\n\nStill in the library:\n" + "\n".join(f"• {p}" for p in remaining)
+    dlg = hig.MessageDialog(parent, f"“{stem}” could not be removed from the library", text)
+    dlg.add_button("Close", "cancel")
+    return dlg
+
+
 # ---------------------------------------------------------------- preferences: applied as they change
 class PreferencesDialog(QDialog):
     """Not modal, no OK and no Apply: each change takes effect at once and can be changed back."""
