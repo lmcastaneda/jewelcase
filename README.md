@@ -126,6 +126,8 @@ These are the same rules that were worked out by hand before the app existed.
 - **One sync at a time.** A second window or command refuses to start while one is running.
 - **A game is all of its files.** A `.cue` with its tracks, an `.m3u` with its discs. A file that
   another game on the device still uses is kept.
+- **Library files are deleted only by Remove from Library, after you confirm.** The copy on the
+  handheld is never touched by it.
 - **The library disk is treated gently.** No background hashing; a file is hashed when a sync needs
   it, once, and the result is remembered until the file changes.
 - **It stays in its lane on the device.** It writes only inside the ROM folders, ES-DE's game lists,
@@ -330,6 +332,7 @@ jewelcase sync --yes                                       # do it (add --copy-f
 jewelcase sync --resume                                    # carry on with a sync that was interrupted
 jewelcase sync --discard                                   # or drop what is left of it
 jewelcase copy-to-library "ps2/Some Game (USA)"
+jewelcase remove-from-library "ps2/Some Game (USA)"        # which files would be deleted from the library; --yes deletes them
 jewelcase emulators --check-updates
 jewelcase inbox
 jewelcase lists                                            # every smart list with its count; --list takes your own lists too

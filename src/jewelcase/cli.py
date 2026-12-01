@@ -238,6 +238,35 @@ def cmd_copy(s: Session, args) -> int:
     return _run_job(s, args, lambda runner: runner.copy_to_library(rows))
 
 
+def cmd_remove_from_library(s: Session, args) -> int:
+    """Delete one game's files from the library: a dry run unless --yes, like sync."""
+    from .core import removal
+    system, _, stem = args.key.partition("/")
+    try:
+        r = (removal.remove_from_library if args.yes else removal.preview_removal)(s, system, stem)
+    except removal.RemovalError as e:
+        _out(args, {"state": "refused", "key": args.key, "error": str(e)}, f"{e} Nothing was changed.")
+        return 2
+    data = {"key": r.key, "files": [str(p) for p in r.files], "on_handheld": r.on_handheld,
+            "sentences": r.sentences()}
+    if not args.yes:
+        _out(args, {"state": "dry_run", **data},
+             "\n".join([f"Remove from library: {r.key}", *(f"  {p}" for p in r.files), " ".join(r.sentences()),
+                        "", "Nothing was changed. Run again with --yes to delete these files."]))
+        return 2
+    data.update(deleted=[str(p) for p in r.deleted], remaining=[str(p) for p in r.remaining])
+    if r.problem:
+        lines = [f"Stopped: {r.problem}"]
+        if r.deleted:
+            lines += ["Deleted:", *(f"  {p}" for p in r.deleted)]
+        lines += ["Still in the library:", *(f"  {p}" for p in r.remaining)]
+        _out(args, {"state": "stopped", "error": r.problem, **data}, "\n".join(lines))
+        return 1
+    _out(args, {"state": "done", **data},
+         "\n".join([f"Deleted from the library: {r.key}", *(f"  {p}" for p in r.deleted), r.sentences()[-1]]))
+    return 0
+
+
 def cmd_device(s: Session, args) -> int:
     """Show the device and its games folder; --games-folder sets it, --detect goes back to detection."""
     from .core import gamesfolder
@@ -342,6 +371,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="copy device-only games to the library before removing them")
     c = sub.add_parser("copy-to-library", help="copy games from the device into the library")
     c.add_argument("keys", nargs="+", metavar="KEY")
+    rl = sub.add_parser("remove-from-library", help="delete a game's files from the library "
+                                                    "(the copy on the handheld is not touched)")
+    rl.add_argument("key", metavar="KEY", help="system/stem, as `jewelcase games` shows it")
+    rl.add_argument("--yes", action="store_true", help="delete them; without it, only show what would go")
     sub.add_parser("emulators", help="list emulators on the device").add_argument(
         "--check-updates", action="store_true")
     sub.add_parser("inbox", help="list new downloads that look like games")
@@ -419,6 +452,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_sync(s, args)
         if cmd == "copy-to-library":
             return cmd_copy(s, args)
+        if cmd == "remove-from-library":
+            return cmd_remove_from_library(s, args)
         if (cmd in ("emulators", "saves", "esde") or (cmd == "covers" and getattr(args, "push", False))) \
                 and s.is_card:
             print("Not available for a card.")

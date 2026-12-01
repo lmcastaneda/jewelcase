@@ -383,3 +383,87 @@ def test_the_version_is_the_one_the_project_file_states():
     import jewelcase
     project = tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text())
     assert jewelcase.__version__ == project["project"]["version"]
+
+
+# ---------------------------------------------------------------- remove-from-library
+LQ9 = "psx/Lantern Quest IX (USA)"
+
+
+def test_remove_from_library_without_yes_is_a_dry_run_that_names_every_file(capsys, demo):
+    code, out = run(capsys, demo, "remove-from-library", LQ9)
+    assert code == 2
+    lines = out.splitlines()
+    assert lines[0] == f"Remove from library: {LQ9}"
+    assert f"  {demo / 'library/psx/Lantern Quest IX (USA).m3u'}" in lines
+    assert f"  {demo / 'library/psx/Lantern Quest IX (USA) (Disc 3).chd'}" in lines
+    assert "Its 4 files are deleted from the library. This cannot be undone. " \
+           "The copy on the handheld is not touched." in lines
+    assert "Nothing was changed. Run again with --yes to delete these files." in lines
+    assert len(list((demo / "library/psx").glob("Lantern Quest IX*"))) == 4
+    assert {g["key"]: g for g in run_json(capsys, demo, "games")}[LQ9]["state"] == "on_device"
+
+
+def test_remove_from_library_with_yes_deletes_the_files_and_leaves_the_handheld_copy(capsys, demo):
+    code, out = run(capsys, demo, "remove-from-library", LQ9, "--yes")
+    assert code == 0, out
+    assert out.splitlines()[0] == f"Deleted from the library: {LQ9}"
+    assert f"  {demo / 'library/psx/Lantern Quest IX (USA) (Disc 1).chd'}" in out.splitlines()
+    assert not list((demo / "library/psx").glob("Lantern Quest IX*"))
+    assert len(list((demo / "device/storage/1A2B-3C4D/psx").glob("Lantern Quest IX*"))) == 4
+    games = {g["key"]: g for g in run_json(capsys, demo, "games")}
+    assert games[LQ9]["state"] == "device_only"
+    assert run_json(capsys, demo, "plan")["remove"] == []
+
+
+def test_remove_from_library_json_says_what_it_would_delete_and_then_what_it_deleted(capsys, demo):
+    code, out = run(capsys, demo, "--json", "remove-from-library", "ps2/Ember & Ash (USA)")
+    dry = json.loads(out)
+    assert code == 2 and dry["state"] == "dry_run" and dry["key"] == "ps2/Ember & Ash (USA)"
+    assert dry["files"] == [str(demo / "library/ps2/Ember & Ash (USA).chd")] and dry["on_handheld"] is False
+    assert dry["sentences"][-1] == "There is no copy on the handheld."
+    done = run_json(capsys, demo, "remove-from-library", "ps2/Ember & Ash (USA)", "--yes")
+    assert done["state"] == "done" and done["deleted"] == dry["files"] and done["remaining"] == []
+    assert "ps2/Ember & Ash (USA)" not in {g["key"] for g in run_json(capsys, demo, "games")}
+
+
+def test_remove_from_library_twice_says_it_is_not_in_the_library(capsys, demo):
+    run(capsys, demo, "remove-from-library", LQ9, "--yes")
+    code, out = run(capsys, demo, "remove-from-library", LQ9, "--yes")
+    assert code == 2 and out.strip() == f"{LQ9} is not in the library. Nothing was changed."
+
+
+def test_remove_from_library_of_an_unknown_game_is_refused(capsys, demo):
+    code, out = run(capsys, demo, "remove-from-library", "ps2/No Such Game (USA)", "--yes")
+    assert code == 2 and "No such game: ps2/No Such Game (USA)" in out
+
+
+def test_remove_from_library_while_another_job_holds_the_library_is_refused_and_deletes_nothing(capsys, demo):
+    from jewelcase.core.session import open_session
+    from jewelcase.core.sync import job_lock
+    run(capsys, demo, "remove-from-library", LQ9)               # makes the demo
+    with job_lock(open_session(demo_dir=demo).data_dir):
+        code, out = run(capsys, demo, "remove-from-library", LQ9, "--yes")
+    assert code == 2 and "busy with the library" in out and out.rstrip().endswith("Nothing was changed.")
+    assert len(list((demo / "library/psx").glob("Lantern Quest IX*"))) == 4
+
+
+def test_remove_from_library_that_stops_part_way_says_what_is_left_and_exits_non_zero(capsys, demo, monkeypatch):
+    import os
+
+    from jewelcase.core import removal
+    real = os.unlink
+
+    def stubborn(path, *a, **kw):
+        if str(path).endswith("(Disc 2).chd"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **kw)
+    monkeypatch.setattr(removal.os, "unlink", stubborn)
+    code, out = run(capsys, demo, "remove-from-library", LQ9, "--yes")
+    lines = out.splitlines()
+    assert code == 1
+    assert lines[0] == "Stopped: Lantern Quest IX (USA) (Disc 2).chd could not be deleted (Permission denied)."
+    left = lines[lines.index("Still in the library:") + 1:]
+    assert left == [f"  {demo / 'library/psx/Lantern Quest IX (USA) (Disc 2).chd'}",
+                    f"  {demo / 'library/psx/Lantern Quest IX (USA) (Disc 3).chd'}"]
+    assert sorted(p.name for p in (demo / "library/psx").glob("Lantern Quest IX*")) == \
+        ["Lantern Quest IX (USA) (Disc 2).chd", "Lantern Quest IX (USA) (Disc 3).chd"]
